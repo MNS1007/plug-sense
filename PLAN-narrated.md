@@ -42,6 +42,13 @@ position, contact audio, and camera frames through a VLM. Both arms get the same
 narration says "click" and the lesson uses the contact mic, that is the advantage being measured.
 The VLM captioner sees video only, because that is what captioning is.
 
+The head camera (iPhone on a head mount) is never used by the robot at run time; the policy sees only
+the front and wrist cameras. It feeds only the CAP captioner, so a sharper head camera helps the
+baseline, not narration. Captions are made twice: from the full-quality head video, and from a copy
+downscaled to 720p/30 like a glasses camera (the Meta toolkit streams at most 720p/30). The rollouts use
+the full-quality lesson, the strongest baseline. The two lessons are compared offline, to see how much a
+glasses-grade camera loses.
+
 Ground truth for every rollout: the power bank display, read automatically, as in v1.
 
 ## Shopping list
