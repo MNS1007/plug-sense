@@ -74,7 +74,7 @@ millimetre accuracy, or any rate beyond what was measured.
 | When | Arm work (Nithin) | Off-arm work (Claude) |
 |---|---|---|
 | Wed-Fri Nov 18-20 | (Almond PR 1 week) | position logging, trial runner for A/B/C, classifier v0 on the 50 pushes |
-| Sat-Sun Nov 22-23 | mark positions, block A (25), start B | analysis script, Wilson intervals, plots |
+| Sat-Sun Nov 21-22 | mark positions, block A (25), start B | analysis script, Wilson intervals, plots |
 | Tue-Wed Nov 24-25 | finish B, collect fine-net data at P1-P4 | retrain the fine net, classifier on new pushes |
 | Thu Nov 26 | Thanksgiving | |
 | Fri-Sun Nov 27-29 | block C (50) | retry by cause, report generation |
