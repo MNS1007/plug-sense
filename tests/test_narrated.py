@@ -24,10 +24,15 @@ class FakeMic:
     def __init__(self, label):
         self.label, self.device_name, self.overflows, self.blocks = label, f"fake {label}", 0, []
 
-    def feed(self, t_from, t_to):
-        n = RATE // 50
-        for t in np.arange(t_from, t_to, n / RATE):
-            self.blocks.append((t + n / RATE, np.full(n, 100, np.int16)))
+    def feed(self, t_from, t_to, clap_at=None, late=0.0):
+        """Quiet 20 ms blocks from t_from, optionally a loud burst starting at clap_at; every 3rd block's callback runs `late` s late."""
+        n, rng = RATE // 50, np.random.default_rng(1)
+        for k, t in enumerate(np.arange(t_from, t_to, n / RATE)):
+            b = rng.normal(0, 30, n)
+            if clap_at is not None:
+                ts = t + np.arange(n) / RATE
+                b[(ts >= clap_at) & (ts < clap_at + 0.03)] = rng.normal(0, 12000, ((ts >= clap_at) & (ts < clap_at + 0.03)).sum())
+            self.blocks.append((t + n / RATE + (late if k % 3 else 0.0), b.astype(np.int16)))
 
     cut_fitted = narrated.StampedMic.cut_fitted
 
@@ -44,14 +49,14 @@ def make(tmp_path):
     return narrated.Recorder(arm, arm, ds, tmp_path, mics), mics
 
 
-def record(rec, mics, n=15, position="P0"):
+def record(rec, mics, n=15, position="P0", clap_after=None):
     rec.start(position, False)
     t0 = rec.ep["t_start"]
     for _ in range(n):
         rec.tick()
     s = rec.stop()
     for m in mics.values():
-        m.feed(t0 - 1.0, rec.ep["t_stop"] + 1.0)
+        m.feed(t0 - 1.0, rec.ep["t_stop"] + 1.0, None if clap_after is None else t0 + clap_after, late=0.012)
     return s
 
 
@@ -82,7 +87,7 @@ def test_save_discard_save_keeps_indices_aligned(tmp_path):
     # audio: half a second either side of the episode, start time recovered from the block stamps
     v = m0["voice"]
     assert abs(v["t0"] - (m0["t_start"] - narrated.PRE_ROLL)) < 0.03
-    assert v["callback_delay_p95_ms"] < 1.0
+    assert abs(v["callback_delay_p95_ms"] - 12.0) < 0.5  # the late callbacks are seen, and do not shift t0
 
 
 def test_fit_blocks_uses_the_least_delayed_block():
@@ -116,3 +121,16 @@ def test_features_match_v1_act_data():
     assert set(f) == {"action", "observation.state", "observation.images.front", "observation.images.wrist"}
     assert f["observation.images.front"]["shape"] == (720, 1280, 3) and f["observation.images.wrist"]["shape"] == (720, 1280, 3)
     assert narrated.TASK == "Insert the USB-C plug into the port"
+
+
+def test_sync_check_finds_the_clap_at_the_right_time(tmp_path):
+    from plugsense import sync_check
+
+    rec, mics = make(tmp_path)
+    record(rec, mics, n=45, clap_after=0.35)  # ticks are not paced here, so the audio (with its post-roll) ends about 0.6 s in
+    rec.save()
+    rec.dataset.finalize()
+    r = sync_check.check(tmp_path / "episodes" / "000", window=1.0, with_video=True)
+    assert abs(r["clap"]["voice"] - 0.35) < 0.006 and abs(r["clap"]["contact"] - 0.35) < 0.006, r["clap"]
+    assert not [p for p in r["problems"] if "frames" in p or "video" in p], r["problems"]
+    assert (tmp_path / "episodes" / "000" / "sync.png").exists()
