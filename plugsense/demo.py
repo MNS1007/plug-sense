@@ -133,13 +133,16 @@ def build_skill(down: list, up: list, near: float = 45.0, lead_in: float = 60.0)
     return skill
 
 
-def teach(robot, leader, arm: Arm, home: np.ndarray, near: float = 45.0, lead_in: float = 60.0) -> Skill | None:
+def teach(robot, leader, arm: Arm, home: np.ndarray, near: float = 45.0, lead_in: float = 60.0, on_seated=None) -> Skill | None:
+    """on_seated() is called while the plug is still in, after you press Enter, e.g. to read the display."""
     arm.sync_goal()
     arm.goto(home, speed=300.0)
     if not wait_for_match(robot, leader):
         return None
     down = teleop(robot, leader, arm, "\nYou have control. Come down and SEAT the plug. Press Enter while it is seated.")
     grip = float(robot.bus.sync_read("Goal_Position", ["gripper"], normalize=False)["gripper"])  # how hard you were squeezing
+    if on_seated:
+        on_seated()
     up = teleop(robot, leader, arm, "Now PULL THE PLUG OUT the way that works. Press Enter once it is out and above the port.")
     skill = build_skill(down, up, near, lead_in)
     if isinstance(skill, str):
