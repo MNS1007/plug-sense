@@ -287,7 +287,7 @@ def pick_box(frame, title: str):
 def load_setup():
     meta = ROOT / "setup.json"
     if not meta.exists():
-        raise SystemExit("Run `python -m plugsense.fleet setup` first.")
+        raise SystemExit("Run `python -m plugsense.loop setup` first.")
     d = json.loads(meta.read_text())
     return cv2.imread(str(ROOT / "background.jpg")), tuple(d["area"])
 

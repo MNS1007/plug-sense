@@ -2,6 +2,7 @@
 
   python -m plugsense.loop setup                       # once: arm to ACT's start pose, then a picture of the empty work area
   python -m plugsense.guard calibrate                  # once: safety limits from the logged pushes
+  python -m plugsense.loop check                       # offline: files, checkpoint, look time (no camera, no motor)
   python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model --guard shadow --positions P0 --per-position 3
   python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model
   python -m plugsense.loop report data/loop/round0 [data/loop/round1 ...]
@@ -553,6 +554,67 @@ def cmd_run(a):
         robot.disconnect()
 
 
+def cmd_check(a):
+    """Before sitting at the arm: files, the checkpoint, and how long one look takes. Opens no camera
+    and moves no motor."""
+    import torch
+
+    from plugsense import fleet
+    from plugsense.guard import CONFIG
+    from plugsense.retry import LAST_TAUGHT
+
+    results = []
+
+    def item(name, ok, detail=""):
+        results.append(ok)
+        print(f"  [{'ok' if ok else ('--' if ok is None else 'FAIL')}] {name}{': ' + detail if detail else ''}")
+
+    print("files")
+    item("work-area picture (loop setup)", (fleet.ROOT / "setup.json").exists() and (fleet.ROOT / "background.jpg").exists(),
+         "" if (fleet.ROOT / "setup.json").exists() else "run `python -m plugsense.loop setup`")
+    item("guard limits", CONFIG.exists(), str(CONFIG) if CONFIG.exists() else "defaults will be used; `python -m plugsense.guard calibrate`")
+    item("taught pull-out (resets between attempts)", True if LAST_TAUGHT.exists() else None,
+         "" if LAST_TAUGHT.exists() else "missing: you will pull the plug out by hand")
+    item("display box", True if (ROOT / "display_box.json").exists() else None,
+         "" if (ROOT / "display_box.json").exists() else "you drag it on the first attempt")
+    held = {p.strip() for p in a.held_out.split(",")}
+    item("held-out positions", held <= set(POSITIONS), ", ".join(sorted(held)))
+
+    print("policy")
+    try:
+        from lerobot.common.control_utils import predict_action
+        from lerobot.policies.act.modeling_act import ACTPolicy
+        from lerobot.policies.factory import make_pre_post_processors
+        dev = torch.device(a.device)
+        policy = ACTPolicy.from_pretrained(a.policy).to(dev)
+        policy.eval()
+        feats = policy.config.input_features
+        cams = sorted(k.split(".")[-1] for k in feats if "images" in k)
+        item("checkpoint loads", True, f"{a.policy}, cameras {cams}")
+        item("cameras are front and wrist", cams == ["front", "wrist"], "loop run opens exactly these two")
+        start = act_start_pose(a.base)
+        item(f"start pose from {a.base}", len(start) == 6, ", ".join(f"{k.split('.')[0]} {v:.0f}" for k, v in start.items()))
+        policy.config.n_action_steps = a.replan_steps
+        pre, post = make_pre_post_processors(policy.config, pretrained_path=a.policy,
+                                             preprocessor_overrides={"device_processor": {"device": a.device}})
+        frame = {k: (np.zeros((f.shape[1], f.shape[2], 3), np.uint8) if "images" in k else np.zeros(f.shape, np.float32))
+                 for k, f in feats.items()}
+        looks = []
+        for _ in range(4):
+            policy.reset()
+            t = time.monotonic()
+            action = predict_action(frame, policy, dev, pre, post, False, TASK, "so_follower")
+            looks.append(time.monotonic() - t)
+        look = float(np.median(looks[1:]))
+        item("one look", look < 0.8, f"{look:.2f} s (median of 3, after warm-up); the arm holds still this long every {a.replan_steps / HZ:.1f} s")
+        item("action size", tuple(action.shape)[-1] == 6, str(tuple(action.shape)))
+    except Exception as e:  # noqa: BLE001
+        item("policy", False, f"{type(e).__name__}: {e}")
+
+    bad = [r for r in results if r is False]
+    print("\nready for `loop run`" if not bad else f"\n{len(bad)} to fix before `loop run`")
+
+
 def cmd_report(a):
     for r in a.rounds:
         print(f"\n== {Path(r).name}")
@@ -595,6 +657,12 @@ def main():
     s.add_argument("--front", type=int, default=0)
     s.add_argument("--wrist", type=int, default=1)
     s.add_argument("--device", default="mps")
+    s = sub.add_parser("check", help="offline: files, checkpoint and look time; no camera, no motor")
+    s.add_argument("--policy", default="outputs/act_stiff/pretrained_model")
+    s.add_argument("--base", default="plug_act_stiff")
+    s.add_argument("--held-out", default=",".join(HELD_OUT))
+    s.add_argument("--replan-steps", type=int, default=30)
+    s.add_argument("--device", default="mps")
     s = sub.add_parser("report")
     s.add_argument("rounds", nargs="+")
     s = sub.add_parser("plot")
@@ -607,7 +675,7 @@ def main():
     s.add_argument("--rounds", nargs="+", required=True, help="earlier round folders to take episodes from")
     s.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    {"setup": cmd_setup, "run": cmd_run, "report": cmd_report, "plot": cmd_plot, "build": cmd_build}[a.cmd](a)
+    {"setup": cmd_setup, "check": cmd_check, "run": cmd_run, "report": cmd_report, "plot": cmd_plot, "build": cmd_build}[a.cmd](a)
 
 
 if __name__ == "__main__":
