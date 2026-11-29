@@ -1,0 +1,56 @@
+"""Checks the safety envelope on made-up signals. No hardware."""
+import numpy as np
+
+from plugsense.guard import Guard, Limits, calibrate, replay
+
+LIM = Limits(ceiling=[200, 600, 400, 350], side=150, press=300, stall=6, window_s=0.4, press_s=1.0)
+POS = np.array([2000, 2000, 2000, 2000.0])
+
+
+def run(loads, moving=False, hz=50, seconds=3.0):
+    g = Guard(LIM)
+    for k in range(int(seconds * hz)):
+        t = k / hz
+        pos = POS + (np.array([0, k, -k, 0.0]) if moving else 0)
+        why = g.update(t, pos, loads(t))
+        if why:
+            return why, t
+    return None, None
+
+
+def test_moving_freely_never_stops():
+    assert run(lambda t: [50, 120, 100, 40], moving=True) == (None, None)
+
+
+def test_pressing_while_moving_is_allowed():
+    assert run(lambda t: [50, 250, 200, 40], moving=True)[0] is None
+
+
+def test_pressing_while_stuck_stops_after_the_budget():
+    why, t = run(lambda t: [50, 250, 200, 40])
+    assert why == "press" and 1.3 < t < 1.6   # window fill (about 0.36 s) plus the 1.0 s budget
+
+
+def test_ceiling_and_side_stop_at_once():
+    assert run(lambda t: [50, 700 if t > 0.5 else 100, 100, 40], moving=True) == ("ceiling", 0.52)
+    assert run(lambda t: [180 if t > 0.2 else 20, 100, 100, 40], moving=True)[0] == "side"
+
+
+def test_short_presses_reset_the_budget():
+    # pressing in 0.6 s bursts never adds up to a stop
+    assert run(lambda t: [50, 250, 200, 40] if (t % 1.2) < 0.6 else [10, 30, 30, 10])[0] is None
+
+
+def make_push(label, peak, stuck_s):
+    t = np.arange(0, 2 + stuck_s, 0.02)
+    pos = np.array([POS + (np.array([0, 10, -10, 0]) * min(x, 2.0) * 20) for x in t])
+    load = np.array([[20, peak * min(x / 2, 1), peak * 0.7 * min(x / 2, 1), 30] for x in t])
+    return {"label": label, "t": t, "pos": pos, "load": load}
+
+
+def test_calibrate_and_replay():
+    pushes = [make_push("lit", 400, 0.5), make_push("dark", 500, 3.0), make_push("lit", 300, 0.2)]
+    lim = calibrate(pushes)
+    assert lim.ceiling[1] == round(500 * 1.1) and lim.side == round(20 * 1.1)
+    lim.side = 1000
+    assert replay(pushes[1], lim)["stop"] == "press" and replay(pushes[2], lim)["stop"] is None

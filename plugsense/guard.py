@@ -1,0 +1,170 @@
+"""A safety envelope around a learned policy: it limits how hard and how long the arm presses.
+
+  python -m plugsense.guard calibrate      # thresholds from every logged push, written to data/guard.json
+  python -m plugsense.guard check          # replay the logged pushes through the guard and report
+
+The policy decides how to move. The guard never steers. It only decides when to stop
+pressing, so a misaligned push cannot keep forcing the plug into the port. Peak load
+alone cannot tell a latch from a jam: in the logged pushes, ones that lit the display and
+ones that stayed dark reached the same loads on every joint (see `check`). So the guard
+limits pressing in three ways:
+
+  ceiling  any joint above the highest load seen in the logged pushes (none damaged the port),
+           plus a margin: stop at once
+  side     shoulder-pan load above what latched pushes ever needed: the plug is being forced
+           sideways, as when the port is twisted away from it: stop at once
+  press    pressing (summed load above `press`) without moving (`stall` counts over 0.4 s)
+           for longer than `press_s`: stop and check, since a latch happens at the click, not
+           by pressing longer
+
+On a stop, the caller relaxes the arm (holds where it is, so the push force goes away),
+looks at the display, and backs off if it is still dark.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import glob
+import json
+from collections import deque
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent / "data"
+CONFIG = ROOT / "guard.json"
+JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex"]   # wrist twist left out
+PAN = 0
+
+
+@dataclass
+class Limits:
+    ceiling: list = field(default_factory=lambda: [185.0, 581.0, 414.0, 352.0])   # per joint, |load|; from `calibrate` on 49 pushes
+    side: float = 176.0
+    press: float = 379.0        # summed |load| of the four joints that counts as pressing
+    stall: float = 6.0          # counts: less motion than this over the window is "not moving"
+    window_s: float = 0.4
+    press_s: float = 1.5
+
+    def save(self, path: Path = CONFIG) -> None:
+        path.write_text(json.dumps(asdict(self), indent=1))
+
+    @classmethod
+    def load(cls, path: Path = CONFIG) -> "Limits":
+        return cls(**json.loads(path.read_text())) if path.exists() else cls()
+
+
+class Guard:
+    """Feed it every control tick. update() returns None, or the reason to stop pressing."""
+
+    def __init__(self, limits: Limits | None = None):
+        self.lim = limits or Limits()
+        self.reset()
+
+    def reset(self) -> None:
+        self.hist: deque = deque()
+        self.press_since: float | None = None
+
+    def update(self, t: float, pos, load) -> str | None:
+        pos = np.asarray(pos, float)[:4]
+        load = np.abs(np.asarray(load, float)[:4])
+        if np.any(load > np.asarray(self.lim.ceiling)):
+            return "ceiling"
+        if load[PAN] > self.lim.side:
+            return "side"
+        self.hist.append((t, pos))
+        while self.hist and t - self.hist[0][0] > self.lim.window_s:
+            self.hist.popleft()
+        span = np.ptp(np.array([p for _, p in self.hist]), axis=0).max() if len(self.hist) > 1 else np.inf
+        full = t - self.hist[0][0] >= 0.9 * self.lim.window_s
+        pressing = load.sum() > self.lim.press and full and span < self.lim.stall
+        if not pressing:
+            self.press_since = None
+            return None
+        if self.press_since is None:
+            self.press_since = t
+        return "press" if t - self.press_since > self.lim.press_s else None
+
+
+# ---------------------------------------------------------------- offline, from logged pushes
+
+def logged_pushes(root: Path = ROOT) -> list[dict]:
+    """Every push saved by gate.py / retry.py with servo signals: its label, times, poses and loads."""
+    out = []
+    for m in sorted(glob.glob(str(root / "pushes" / "*" / "*" / "meta.json")) + glob.glob(str(root / "retry" / "*" / "*" / "meta.json"))):
+        meta = json.loads(Path(m).read_text())
+        sig = Path(m).with_name("signals.csv")
+        if not sig.exists():
+            continue
+        rows = list(csv.DictReader(open(sig)))
+        if not rows:
+            continue
+        if meta.get("lit") is not None:
+            label = "lit" if meta["lit"] else "dark"
+        else:
+            label = {"seated": "seated", "jammed": "jammed", "overrun": "overrun"}.get(meta.get("outcome") or meta.get("label"), "other")
+        out.append({"path": str(sig.parent), "label": label,
+                    "t": np.array([float(r["t"]) for r in rows]),
+                    "pos": np.array([[float(r[f"pos_{j}"]) for j in JOINTS] for r in rows]),
+                    "load": np.array([[float(r[f"load_{j}"]) for j in JOINTS] for r in rows])})
+    return out
+
+
+def calibrate(pushes: list[dict], margin: float = 1.1) -> Limits:
+    """Ceiling: highest load in any logged push, plus a margin. Side: highest pan load in a push that
+    lit the display (or seated, by depth), plus a margin. Press: 60% of the median summed peak of those."""
+    good = [p for p in pushes if p["label"] in ("lit", "seated")] or pushes
+    ceiling = (np.max([np.abs(p["load"]).max(0) for p in pushes], axis=0) * margin).round().tolist()
+    side = float(round(max(np.abs(p["load"][:, PAN]).max() for p in good) * margin))
+    press = float(round(0.6 * np.median([np.abs(p["load"]).sum(1).max() for p in good])))
+    return Limits(ceiling=ceiling, side=side, press=press)
+
+
+def replay(push: dict, lim: Limits) -> dict:
+    """Run one logged push through the guard. Reports when it would have stopped and the pressing it saved."""
+    g = Guard(lim)
+    total = np.abs(push["load"]).sum(1)
+    dt = np.diff(push["t"], prepend=push["t"][0])
+    for i, (t, p, l) in enumerate(zip(push["t"], push["pos"], push["load"])):
+        why = g.update(t, p, l)
+        if why:
+            pressed_after = float((total[i:] * dt[i:])[total[i:] > lim.press].sum())
+            return {"stop": why, "at_s": round(float(t - push["t"][0]), 2), "load_time_saved": round(pressed_after, 1)}
+    return {"stop": None, "at_s": None, "load_time_saved": 0.0}
+
+
+def check(pushes: list[dict], lim: Limits) -> dict:
+    by = {}
+    for p in pushes:
+        r = replay(p, lim)
+        b = by.setdefault(p["label"], {"pushes": 0, "stopped": 0, "reasons": {}, "load_time_saved": 0.0, "peak_sum_median": []})
+        b["pushes"] += 1
+        b["peak_sum_median"].append(float(np.abs(p["load"]).sum(1).max()))
+        if r["stop"]:
+            b["stopped"] += 1
+            b["reasons"][r["stop"]] = b["reasons"].get(r["stop"], 0) + 1
+            b["load_time_saved"] += r["load_time_saved"]
+    for b in by.values():
+        b["peak_sum_median"] = round(float(np.median(b["peak_sum_median"])))
+        b["load_time_saved"] = round(b["load_time_saved"], 1)
+    return by
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["calibrate", "check"])
+    a = ap.parse_args()
+    pushes = logged_pushes()
+    if a.cmd == "calibrate":
+        lim = calibrate(pushes)
+        lim.save()
+        print(f"{len(pushes)} logged pushes -> {CONFIG}\n{json.dumps(asdict(lim), indent=1)}")
+    else:
+        lim = Limits.load()
+        print(f"{len(pushes)} logged pushes, limits from {CONFIG if CONFIG.exists() else 'defaults'}")
+        print(json.dumps(check(pushes, lim), indent=1))
+
+
+if __name__ == "__main__":
+    main()
