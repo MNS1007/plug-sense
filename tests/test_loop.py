@@ -27,7 +27,7 @@ def drive(stuck_until=99.0, lit_at=None, seconds=20.0, hz=30, **kw):
 
 def test_free_push_that_lights_is_a_success_with_no_stops():
     sup, cmds = drive(stuck_until=0.0, lit_at=3.0)
-    assert cmds == ["policy", "success"] and sup.stops == []
+    assert cmds == ["policy", "hold", "success"] and sup.stops == []  # held still for 1 s to confirm the display
 
 
 def test_stuck_push_is_held_then_backed_off_then_retried():
@@ -84,5 +84,35 @@ def test_build_keeps_only_chosen_episodes(tmp_path):
     (tmp_path / "plug_round0" / "meta").mkdir(parents=True)
     (tmp_path / "plug_round0" / "meta" / "info.json").write_text(json.dumps({"total_episodes": 4}))
     cmds = loop.build_commands(1, "plug_act_stiff", [("plug_round0", [0, 2])], dry=True, data=tmp_path)
+    assert cmds[1][1] == "--new_repo_id=local/plug_train1"
     assert "--operation.episode_indices=[1, 3]" in cmds[0] and "--new_repo_id=local/plug_round0_kept" in cmds[0]
-    assert cmds[1][1] == "--new_repo_id=local/plug_round1" and '"local/plug_act_stiff", "local/plug_round0_kept"' in cmds[1][4]
+    assert '"local/plug_act_stiff", "local/plug_round0_kept"' in cmds[1][4]
+
+
+def test_a_one_frame_flash_is_not_a_success():
+    sup = loop.Supervisor(Guard(LIM), 0.0)
+    cmds = [sup.update(k / 30, POS + np.array([0, k, -k, 0, 0]), [30, 80, 60, 20, 0], k == 60) for k in range(120)]
+    assert "success" not in cmds and cmds[60] == "hold" and cmds[61] == "policy"
+
+
+def test_shadow_guard_only_writes_down():
+    sup, cmds = drive(stuck_until=99.0, seconds=8.0, limit_s=6.0, shadow=True)
+    assert "hold" not in cmds and sup.stops and all(s["shadow"] for s in sup.stops) and sup.takeover_reason == "time"
+
+
+def test_back_off_goes_to_before_the_stall():
+    sup, _ = drive(stuck_until=99.0, seconds=2.5)
+    stop = sup.real_stops()[0]
+    assert stop["reason"] == "press" and stop["back_from"] < stop["t"] - 1.0  # the stall began well before the stop
+    hist = [(k / 30, {"lift": min(k, 30)}) for k in range(75)]          # moving until 1 s, then still
+    assert loop.back_target(hist, stop["back_from"], 0.8)["lift"] < 30
+
+
+def test_stopped_successes_are_not_trained_on():
+    eps = [dict(EPS[0], episode_index=7, stops=[{"reason": "press"}]), dict(EPS[0], episode_index=8, stops=[{"reason": "press", "shadow": True}])]
+    assert loop.keep_for_training(eps) == [8]
+
+
+def test_held_out_positions_get_more_attempts():
+    o = loop.make_order(["P0", "P2"], 3, 1, held_out=["P2"], per_held_out=6)
+    assert o.count("P0") == 3 and o.count("P2") == 6
