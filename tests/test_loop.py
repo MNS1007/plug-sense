@@ -77,3 +77,12 @@ def test_summary():
 def test_order_is_balanced_and_repeatable():
     o = loop.make_order(["P0", "P1"], 3, seed=1)
     assert sorted(o) == ["P0"] * 3 + ["P1"] * 3 and o == loop.make_order(["P0", "P1"], 3, seed=1)
+
+
+def test_build_keeps_only_chosen_episodes(tmp_path):
+    import json
+    (tmp_path / "plug_round0" / "meta").mkdir(parents=True)
+    (tmp_path / "plug_round0" / "meta" / "info.json").write_text(json.dumps({"total_episodes": 4}))
+    cmds = loop.build_commands(1, "plug_act_stiff", [("plug_round0", [0, 2])], dry=True, data=tmp_path)
+    assert "--operation.episode_indices=[1, 3]" in cmds[0] and "--new_repo_id=local/plug_round0_kept" in cmds[0]
+    assert cmds[1][1] == "--new_repo_id=local/plug_round1" and '"local/plug_act_stiff", "local/plug_round0_kept"' in cmds[1][4]

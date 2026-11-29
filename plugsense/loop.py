@@ -419,32 +419,38 @@ def cmd_report(a):
 def cmd_build(a):
     """The next round's training set: base demonstrations + kept episodes of every earlier round."""
     sources = [(f"plug_round{json.loads((Path(r) / 'run.json').read_text())['round']}", keep_for_training(load_episodes(Path(r)))) for r in a.rounds]
-    parts = [a.base]
+    return build_commands(a.round, a.base, sources, a.dry_run)
+
+
+def build_commands(round_: int, base: str, sources: list, dry: bool, data: Path = LEROBOT_DATA) -> list[list[str]]:
+    cmds = []
+
+    def run(cmd):
+        cmds.append(cmd)
+        print(" ".join(cmd))
+        if not dry:
+            subprocess.run(cmd, check=True)
+
+    parts = [base]
     for name, keep in sources:
-        info = json.loads((LEROBOT_DATA / name / "meta" / "info.json").read_text())
+        info = json.loads((data / name / "meta" / "info.json").read_text())
         drop = [i for i in range(info["total_episodes"]) if i not in keep]
         print(f"{name}: keep {len(keep)} of {info['total_episodes']} episodes {keep}")
         if not keep:
             continue
-        filtered = f"{name}_kept"
+        filtered = name
         if drop:
-            run(["lerobot-edit-dataset", f"--repo_id=local/{name}", f"--root={LEROBOT_DATA / name}",
-                 f"--new_repo_id=local/{filtered}", f"--new_root={LEROBOT_DATA / filtered}",
-                 "--operation.type=delete_episodes", f"--operation.episode_indices={json.dumps(drop)}"], a.dry_run)
-        else:
-            filtered = name
+            filtered = f"{name}_kept"
+            run(["lerobot-edit-dataset", f"--repo_id=local/{name}", f"--root={data / name}",
+                 f"--new_repo_id=local/{filtered}", f"--new_root={data / filtered}",
+                 "--operation.type=delete_episodes", f"--operation.episode_indices={json.dumps(drop)}"])
         parts.append(filtered)
-    out = f"plug_round{a.round}"
-    run(["lerobot-edit-dataset", f"--repo_id=local/{out}", f"--new_root={LEROBOT_DATA / out}", "--operation.type=merge",
+    out = f"plug_round{round_}"
+    run(["lerobot-edit-dataset", f"--new_repo_id=local/{out}", f"--new_root={data / out}", "--operation.type=merge",
          f"--operation.repo_ids={json.dumps(['local/' + p for p in parts])}",
-         f"--operation.roots={json.dumps([str(LEROBOT_DATA / p) for p in parts])}"], a.dry_run)
+         f"--operation.roots={json.dumps([str(data / p) for p in parts])}"])
     print(f"\nnext: modal run --detach train_act_modal.py --dataset {out} --steps 20000")
-
-
-def run(cmd: list[str], dry: bool) -> None:
-    print(" ".join(cmd))
-    if not dry:
-        subprocess.run(cmd, check=True)
+    return cmds
 
 
 def main():
