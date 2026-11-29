@@ -2,6 +2,7 @@
 
   python -m plugsense.guard calibrate      # thresholds from every logged push, written to data/guard.json
   python -m plugsense.guard check          # replay the logged pushes through the guard and report
+  python -m plugsense.guard headroom data/loop/round0   # how close ACT's own attempts came to each limit
 
 The policy decides how to move. The guard never steers. It only decides when to stop
 pressing, so a misaligned push cannot keep forcing the plug into the port. Peak load
@@ -155,10 +156,78 @@ def check(pushes: list[dict], lim: Limits) -> dict:
     return by
 
 
+def rollout_attempts(folder: Path) -> list[dict]:
+    """ACT's attempts saved by `plugsense.loop run`, in the same form as logged_pushes. Only the ticks
+    where ACT had the arm (not holds, back-offs or the person's corrections)."""
+    out = []
+    for m in sorted(Path(folder).glob("ep*/meta.json")):
+        meta = json.loads(m.read_text())
+        sig = m.with_name("signals.csv")
+        if meta.get("part") != "policy" or not sig.exists():
+            continue
+        rows = [r for r in csv.DictReader(open(sig)) if r.get("cmd", "policy") == "policy"]
+        if not rows:
+            continue
+        out.append({"path": str(m.parent), "episode": meta["episode_index"], "label": "lit" if meta["lit"] else "dark",
+                    "guard": meta.get("guard"),
+                    "t": np.array([float(r["t"]) for r in rows]),
+                    "pos": np.array([[float(r[f"pos_{j}"]) for j in JOINTS] for r in rows]),
+                    "load": np.array([[float(r[f"load_{j}"]) for j in JOINTS] for r in rows])})
+    return out
+
+
+def headroom(push: dict, lim: Limits) -> dict:
+    """How close one attempt came to each limit: peak load as a share of the ceiling (per joint) and of
+    the side limit, and the longest stretch of pressing without moving, in seconds. Above 1.0 (or above
+    press_s) means the guard would have stopped it there."""
+    open_lim = Limits(ceiling=[np.inf] * 4, side=np.inf, press=lim.press, stall=lim.stall, window_s=lim.window_s, press_s=np.inf)
+    g = Guard(open_lim)
+    longest = 0.0
+    for t, p, l in zip(push["t"], push["pos"], push["load"]):
+        g.update(t, p, l)
+        if g.press_since is not None:
+            longest = max(longest, float(t - g.press_since))
+    peak = np.abs(push["load"]).max(0)
+    return {"ceiling_share": [round(float(x), 2) for x in peak / np.asarray(lim.ceiling)],
+            "side_share": round(float(peak[PAN] / lim.side), 2),
+            "longest_press_s": round(longest, 2)}
+
+
+def suggest(attempts: list[dict], lim: Limits, margin: float = 1.1) -> dict:
+    """Limits loosened only as far as attempts that LIT the display needed: stopping those would have
+    been wrong. Dark attempts never loosen anything. Nothing is tightened here."""
+    lit = [p for p in attempts if p["label"] == "lit"]
+    if not lit:
+        return asdict(lim)
+    peak = np.max([np.abs(p["load"]).max(0) for p in lit], axis=0) * margin
+    press_s = max(headroom(p, lim)["longest_press_s"] for p in lit) * margin
+    return {**asdict(lim),
+            "ceiling": [float(round(max(c, x))) for c, x in zip(lim.ceiling, peak)],
+            "side": float(round(max(lim.side, peak[PAN]))),
+            "press_s": round(max(lim.press_s, press_s), 2)}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["calibrate", "check"])
+    ap.add_argument("cmd", choices=["calibrate", "check", "headroom"])
+    ap.add_argument("rounds", nargs="*", help="headroom: data/loop/round<N> folders")
     a = ap.parse_args()
+    if a.cmd == "headroom":
+        lim = Limits.load()
+        attempts = [p for r in a.rounds for p in rollout_attempts(Path(r))]
+        print(f"{len(attempts)} ACT attempts, limits from {CONFIG if CONFIG.exists() else 'defaults'}")
+        print(f"{'ep':>4} {'guard':>6} {'display':>7}  ceiling share (pan lift elbow wrist)  side  longest press s (limit {lim.press_s})")
+        for p in attempts:
+            h = headroom(p, lim)
+            flag = " <- over" if max(h["ceiling_share"]) > 1 or h["side_share"] > 1 or h["longest_press_s"] > lim.press_s else ""
+            print(f"{p['episode']:>4} {p['guard'] or '':>6} {p['label']:>7}  {h['ceiling_share']}  {h['side_share']:>4}  {h['longest_press_s']}{flag}")
+        s = suggest(attempts, lim)
+        if s != asdict(lim):
+            print("\nLit attempts needed more room than the limits allow. To loosen only that far, save this as data/guard.json:")
+            print(json.dumps(s, indent=1))
+        else:
+            print("\nNo lit attempt went over a limit: keep data/guard.json as it is.")
+        return
     pushes = logged_pushes()
     if a.cmd == "calibrate":
         lim = calibrate(pushes)

@@ -75,3 +75,32 @@ def test_stall_start_is_remembered():
     for k in range(30, 60):
         g.update(k / 50, POS + np.array([0, 29, -29, 0]), [50, 250, 200, 40])  # then stuck
     assert g.stall_start is not None and 0.45 <= g.stall_start <= 0.62
+
+
+def test_headroom_and_suggest_only_loosen_for_lit():
+    from plugsense.guard import headroom, suggest
+    lit = make_push("lit", 500, 2.0)      # stuck pressing for about 2 s, then lit: stopping it would have been wrong
+    dark = make_push("dark", 900, 3.0)    # harder and longer, but dark: must not loosen anything
+    h = headroom(lit, LIM)
+    assert h["ceiling_share"][1] == round(500 / 600, 2) and h["longest_press_s"] > LIM.press_s
+    s = suggest([lit, dark], LIM)
+    assert s["ceiling"][1] == LIM.ceiling[1]            # 500 * 1.1 = 550 is still under 600
+    assert s["press_s"] > LIM.press_s and s["press_s"] < 3.0
+    assert suggest([dark], LIM)["press_s"] == LIM.press_s
+
+
+def test_rollout_attempts_reads_only_act_ticks(tmp_path):
+    import json
+    from plugsense.guard import JOINTS, rollout_attempts
+    ep = tmp_path / "ep000"
+    ep.mkdir()
+    (ep / "meta.json").write_text(json.dumps({"episode_index": 0, "part": "policy", "lit": True, "guard": "shadow"}))
+    head = ["t", "source", "cmd"] + [f"pos_{j}" for j in JOINTS] + [f"load_{j}" for j in JOINTS]
+    rows = [[0.0, "policy", "policy"] + [1] * 8, [0.1, "policy", "hold"] + [9] * 8]
+    (ep / "signals.csv").write_text("\n".join(",".join(map(str, r)) for r in [head] + rows))
+    c = tmp_path / "ep001"
+    c.mkdir()
+    (c / "meta.json").write_text(json.dumps({"episode_index": 1, "part": "correction", "lit": True}))
+    (c / "signals.csv").write_text("\n".join(",".join(map(str, r)) for r in [head] + rows))
+    got = rollout_attempts(tmp_path)
+    assert len(got) == 1 and got[0]["label"] == "lit" and len(got[0]["t"]) == 1
