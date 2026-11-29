@@ -5,6 +5,7 @@
   python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model --guard shadow --positions P0 --per-position 3
   python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model
   python -m plugsense.loop report data/loop/round0 [data/loop/round1 ...]
+  python -m plugsense.loop plot data/loop/round0 [data/loop/round1 ...] [--episode 4]
   python -m plugsense.loop build --round 1 --rounds data/loop/round0
   modal run --detach train_act_modal.py --dataset plug_train1 --steps 20000
 
@@ -558,6 +559,14 @@ def cmd_report(a):
         print(json.dumps(summarize(load_episodes(Path(r))), indent=1))
 
 
+def cmd_plot(a):
+    from plugsense import plots
+    out = Path(a.out)
+    print(plots.plot_rounds([Path(r) for r in a.rounds], out / "rounds.png"))
+    for ep in a.episode or []:
+        print(plots.plot_attempt(Path(a.rounds[0]), ep, out / f"ep{ep:03d}.png"))
+
+
 def cmd_build(a):
     """The next round's training set: base demonstrations + kept episodes of every earlier round."""
     sources = [(json.loads((Path(r) / "run.json").read_text())["dataset"], keep_for_training(load_episodes(Path(r)))) for r in a.rounds]
@@ -588,13 +597,17 @@ def main():
     s.add_argument("--device", default="mps")
     s = sub.add_parser("report")
     s.add_argument("rounds", nargs="+")
+    s = sub.add_parser("plot")
+    s.add_argument("rounds", nargs="+")
+    s.add_argument("--episode", type=int, action="append", help="also plot this attempt of the first round over time")
+    s.add_argument("--out", default=str(ROOT / "plots"))
     s = sub.add_parser("build")
     s.add_argument("--round", type=int, required=True, help="the round this training set is for")
     s.add_argument("--base", default="plug_act_stiff")
     s.add_argument("--rounds", nargs="+", required=True, help="earlier round folders to take episodes from")
     s.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    {"setup": cmd_setup, "run": cmd_run, "report": cmd_report, "build": cmd_build}[a.cmd](a)
+    {"setup": cmd_setup, "run": cmd_run, "report": cmd_report, "plot": cmd_plot, "build": cmd_build}[a.cmd](a)
 
 
 if __name__ == "__main__":
