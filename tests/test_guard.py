@@ -54,3 +54,24 @@ def test_calibrate_and_replay():
     assert lim.ceiling[1] == round(500 * 1.1) and lim.side == round(20 * 1.1)
     lim.side = 1000
     assert replay(pushes[1], lim)["stop"] == "press" and replay(pushes[2], lim)["stop"] is None
+
+
+def test_press_still_fires_with_thinking_gaps():
+    """ACT thinks for 0.45 s after every 30 ticks; the arm holds still meanwhile. The stall must still count."""
+    g = Guard(LIM)
+    t, why = 0.0, None
+    for k in range(400):
+        t += 1 / 30 + (0.45 if k % 30 == 29 else 0.0)
+        why = g.update(t, POS, [50, 250, 200, 40])
+        if why:
+            break
+    assert why == "press" and t < 2.5
+
+
+def test_stall_start_is_remembered():
+    g = Guard(LIM)
+    for k in range(30):
+        g.update(k / 50, POS + np.array([0, k, -k, 0]), [10, 50, 50, 10])   # moving for 0.6 s
+    for k in range(30, 60):
+        g.update(k / 50, POS + np.array([0, 29, -29, 0]), [50, 250, 200, 40])  # then stuck
+    assert g.stall_start is not None and 0.45 <= g.stall_start <= 0.62

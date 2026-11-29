@@ -65,6 +65,7 @@ class Guard:
     def reset(self) -> None:
         self.hist: deque = deque()
         self.press_since: float | None = None
+        self.stall_start: float | None = None
 
     def update(self, t: float, pos, load) -> str | None:
         pos = np.asarray(pos, float)[:4]
@@ -74,7 +75,9 @@ class Guard:
         if load[PAN] > self.lim.side:
             return "side"
         self.hist.append((t, pos))
-        while self.hist and t - self.hist[0][0] > self.lim.window_s:
+        # Keep one sample from before the window, so a gap in the ticks (the policy thinking for
+        # 0.45 s while the arm holds its last command) is measured across, not forgotten.
+        while len(self.hist) > 2 and t - self.hist[1][0] >= self.lim.window_s:
             self.hist.popleft()
         span = np.ptp(np.array([p for _, p in self.hist]), axis=0).max() if len(self.hist) > 1 else np.inf
         full = t - self.hist[0][0] >= 0.9 * self.lim.window_s
@@ -84,6 +87,7 @@ class Guard:
             return None
         if self.press_since is None:
             self.press_since = t
+            self.stall_start = self.hist[0][0]  # the arm was already still from the start of the window
         return "press" if t - self.press_since > self.lim.press_s else None
 
 
