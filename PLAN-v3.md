@@ -34,15 +34,17 @@ made safe to run on real hardware, improving from verified outcomes, with honest
 4. Every tick the guard checks servo load and motion.
    - **Stop:** the arm holds where it is, so the push force goes away, and the display is watched for 1.5 s.
    - **Lit:** done, ACT plugged it in.
-   - **Dark:** the arm backs off to where it was 0.8 s before the stop, and ACT tries again from
-     there with a fresh look.
-5. After 2 stops, or 40 s, or when I press Enter, I take over with the leader arm and seat the plug.
+   - **Dark:** the arm backs off to where it was 0.8 s before it got stuck (not before the stop,
+     which would be the same stuck pose), and ACT tries again from there with a fresh look.
+   A lit display counts only after it has stayed lit for 1 s with the arm held still, so a flash of glare is not a success.
+5. After 2 stops, or 40 s, or when I press Enter, the arm stops pushing and I take over with the leader arm
+   (matched within 5 degrees first) and seat the plug.
    That part is saved as its own episode: a correction that starts where ACT got stuck.
 6. The plug is pulled out (the taught pull-out, used only to reset, not as part of the task), and
    the next attempt starts.
 
-Everything is recorded into a LeRobot dataset (`plug_round<N>`), with servo signals and guard
-events alongside it under `data/loop/round<N>/`.
+Every attempt is recorded into the LeRobot dataset `plug_rollout<N>`, with servo signals, guard
+events and before/after photos under `data/loop/round<N>/`. The training set is a separate dataset, `plug_train<N>`.
 
 ## What the logged data says about the guard
 
@@ -66,12 +68,19 @@ which in v1 could keep pressing until a 90 s timeout.
 - **Positions:** tape marks P0 to P4. P0 is where the 50 demonstrations were recorded, P1/P2 are
   ±2 cm along x, and P3/P4 are ±2 cm along y with about 10 degrees of rotation.
   **P2 and P4 are held out**: never trained on, used only to measure.
-- **Round 0:** the current ACT (`outputs/act_stiff`, 50 demonstrations, 20k steps), 4 attempts per
-  position = 20 attempts.
-- **Build:** `python -m plugsense.loop build --round 1 --rounds data/loop/round0` merges the 50
-  demonstrations with round 0's ACT-alone successes and my corrections, from P0, P1 and P3 only.
-- **Train** on Modal: `modal run --detach train_act_modal.py --dataset plug_round1 --steps 20000`.
-- **Round 1:** the same 20 attempts with the new checkpoint, then round 2 if time allows.
+- **Shadow run first:** 3 attempts at P0 with `--guard shadow`. The guard only writes down where it
+  would have stopped. The limits come from slow replayed pushes, so this checks they do not trip on
+  ACT's normal moves (for example in free air) before the guard is allowed to act.
+- **Round 0:** the current ACT (`outputs/act_stiff`, 50 demonstrations, 20k steps). 3 attempts at each
+  training position (P0, P1, P3) and 6 at each held-out position (P2, P4), 21 attempts in all. Held-out
+  attempts only measure, so they get more.
+- **Build:** `python -m plugsense.loop build --round 1 --rounds data/loop/round0` writes `plug_train1`.
+  It contains the 50 demonstrations, plus round 0 attempts ACT finished without a single guard stop,
+  plus my corrections that lit, from P0, P1 and P3 only.
+- **Train** on Modal, then download the checkpoint.
+- **Round 1:** the same 21 attempts with the new checkpoint, then round 2 if time allows.
+- With 12 held-out attempts per round, the intervals will be wide. Report them as they are, and add
+  held-out attempts if two rounds look close.
 
 ## Measured per round
 
@@ -84,13 +93,17 @@ which in v1 could keep pressing until a 90 s timeout.
 ## Commands (Nithin runs these; conda env `lerobot`, in ~/developer/plug-sense)
 
 ```
-python -m plugsense.fleet setup          # once: arm at start pose, work area EMPTY, drag the work-area box
+python -m plugsense.loop setup           # once: work area EMPTY; arm goes to ACT's start pose, then drag the work-area box
 python -m plugsense.guard calibrate      # once (already done on the logged pushes)
+python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model --guard shadow --positions P0 --per-position 3
+python -m plugsense.loop report data/loop/round0       # check shadow_would_stop and loop_hz in data/loop/round0/episodes.jsonl
 python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model
-python -m plugsense.loop report data/loop/round0
+python -m plugsense.loop build --round 1 --rounds data/loop/round0 --dry-run   # look first
 python -m plugsense.loop build --round 1 --rounds data/loop/round0
-modal run --detach train_act_modal.py --dataset plug_round1 --steps 20000
-python -m plugsense.loop run --round 1 --policy outputs/act_round1/pretrained_model
+modal run --detach train_act_modal.py --dataset plug_train1 --steps 20000
+modal volume ls plug-sense                              # find act_plug_train1_<run>
+mkdir -p outputs/act_train1 && modal volume get plug-sense act_plug_train1_<run>/checkpoints/020000/pretrained_model outputs/act_train1/
+python -m plugsense.loop run --round 1 --policy outputs/act_train1/pretrained_model
 python -m plugsense.loop report data/loop/round0 data/loop/round1
 ```
 
@@ -104,6 +117,8 @@ Running the same `run` command again continues a round where it stopped.
 - **Too few new episodes to move ACT.** Round 0 adds at most about 12 episodes to 50. If round 1
   does not improve on held-out positions, record more corrections at P1/P3 before retraining.
 - **Back-off goes the wrong way** if the arm was stopped mid-approach; then the next stop hands over to me.
+- **Guard limits too tight for ACT** (it moves differently from the replays): the shadow run shows this
+  before the guard acts. Loosen `data/guard.json` only from what the shadow run logged.
 - **The display box drifts** at rotated marks; check the `a###-before.jpg` photos.
 - **The think pauses** (0.45 s each second) make attempts slower; `--replan-steps` trades speed for how often ACT looks.
 
@@ -120,8 +135,8 @@ Running the same `run` command again continues a round where it stopped.
 
 | When | Arm (Nithin) | Off-arm (Claude) |
 |---|---|---|
-| Sat Nov 28 | tape marks, `fleet setup`, round 0 (20 attempts) | done: guard, loop, build, tests |
-| Sun Nov 29 | build and train round 1 on Modal; round 1 (20 attempts) | report and plots; draft the page |
+| Sat Nov 28 | tape marks, `loop setup`, shadow run (3 at P0), round 0 (21 attempts) | done: guard, loop, build, tests |
+| Sun Nov 29 | build and train round 1 on Modal; round 1 (21 attempts) | report and plots; draft the page |
 | Mon Nov 30 | round 2 if time; record a clip of a guard stop, back-off and recovery | page, README, limitations; draft the message |
 | Tue Dec 1 | send | |
 
