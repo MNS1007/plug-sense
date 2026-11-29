@@ -1,0 +1,132 @@
+# plug-sense v3: a learned policy made safe to run, improving from its own outcomes
+
+Written 2026-11-28. The result goes to RoboDock (Celine Wang, cc Zinny Weli) on Tue 2026-12-01.
+The code is written and unit-tested, and the ACT inference path was checked offline on the trained
+checkpoint. Nothing has run on the arm yet. All numbers below are targets to measure, not results.
+
+## The idea
+
+A learned policy (ACT) does the plug-in. It looks at both cameras and decides every move, so it can
+adapt to where the port actually is. Nothing is replayed. Deterministic code adds only what a
+stochastic policy lacks before it can be deployed:
+
+1. **A safety envelope** (`plugsense/guard.py`): it stops the arm pressing when the load exceeds
+   anything seen in the logged pushes, when the plug is forced sideways, or when the arm presses
+   without moving for too long. It never steers.
+2. **An outcome check**: the power bank's display, read by the front camera, as in v1.
+3. **A rule for when to ask a person**: after two guard stops, or 40 s, I take over with the leader arm.
+
+Then it learns in rounds. ACT's own display-confirmed successes, plus my corrections (which start
+from where ACT got stuck), are added to its training data, and it is retrained. Each round is
+measured on parking positions it was never trained on.
+
+This is not a new method: learning from corrections (DAgger, HG-DAgger) and keeping only
+successful runs (filtered behaviour cloning) are known. The point is to show a stochastic policy
+made safe to run on real hardware, improving from verified outcomes, with honest numbers.
+
+## What one attempt looks like (`python -m plugsense.loop run`)
+
+1. The arm goes to ACT's start pose. I place the bank at the tape mark the run asks for.
+2. The front camera finds the bank by its outline (`plugsense/locate.py`), so the display box
+   follows the bank to any mark.
+3. ACT moves the arm at 30 Hz. It looks again every 30 steps (1 s). One look takes about 0.45 s
+   on the M2 with two 720p images (measured), and the arm holds still during it.
+4. Every tick the guard checks servo load and motion.
+   - **Stop:** the arm holds where it is, so the push force goes away, and the display is watched for 1.5 s.
+   - **Lit:** done, ACT plugged it in.
+   - **Dark:** the arm backs off to where it was 0.8 s before the stop, and ACT tries again from
+     there with a fresh look.
+5. After 2 stops, or 40 s, or when I press Enter, I take over with the leader arm and seat the plug.
+   That part is saved as its own episode: a correction that starts where ACT got stuck.
+6. The plug is pulled out (the taught pull-out, used only to reset, not as part of the task), and
+   the next attempt starts.
+
+Everything is recorded into a LeRobot dataset (`plug_round<N>`), with servo signals and guard
+events alongside it under `data/loop/round<N>/`.
+
+## What the logged data says about the guard
+
+Over the 49 logged pushes (`python -m plugsense.guard check`), peak load does not separate a latch
+from a jam. Pushes that lit the display and pushes that stayed dark reached the same loads on every
+joint: summed peaks had a median of 680 for lit and 616 for dark. So the guard cannot be a single force
+threshold. It limits time spent pressing while stalled. A plug that has stopped moving is either
+already in or stuck, and pressing longer helps neither.
+
+Calibrated limits (`data/guard.json`):
+- Ceiling per joint: pan 185, lift 581, elbow 414, wrist 352. That is the highest seen in any
+  logged push, none of which damaged the port, plus 10%.
+- Side load: pan above 176.
+- Pressing: summed load above 379 with under 6 counts of motion for more than 1.5 s.
+
+The logged pushes were short replays, so the guard rarely had a reason to stop them. Its job is ACT,
+which in v1 could keep pressing until a 90 s timeout.
+
+## Rounds
+
+- **Positions:** tape marks P0 to P4. P0 is where the 50 demonstrations were recorded, P1/P2 are
+  ±2 cm along x, and P3/P4 are ±2 cm along y with about 10 degrees of rotation.
+  **P2 and P4 are held out**: never trained on, used only to measure.
+- **Round 0:** the current ACT (`outputs/act_stiff`, 50 demonstrations, 20k steps), 4 attempts per
+  position = 20 attempts.
+- **Build:** `python -m plugsense.loop build --round 1 --rounds data/loop/round0` merges the 50
+  demonstrations with round 0's ACT-alone successes and my corrections, from P0, P1 and P3 only.
+- **Train** on Modal: `modal run --detach train_act_modal.py --dataset plug_round1 --steps 20000`.
+- **Round 1:** the same 20 attempts with the new checkpoint, then round 2 if time allows.
+
+## Measured per round
+
+- ACT alone (no takeover) on held-out positions, with Wilson 95% intervals; the same on trained positions.
+- Guard stops by reason, and takeovers.
+- Median seconds to latch.
+- Peak summed load per attempt: how hard the port was pressed.
+- Corrections recorded, and how many lit.
+
+## Commands (Nithin runs these; conda env `lerobot`, in ~/developer/plug-sense)
+
+```
+python -m plugsense.fleet setup          # once: arm at start pose, work area EMPTY, drag the work-area box
+python -m plugsense.guard calibrate      # once (already done on the logged pushes)
+python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model
+python -m plugsense.loop report data/loop/round0
+python -m plugsense.loop build --round 1 --rounds data/loop/round0
+modal run --detach train_act_modal.py --dataset plug_round1 --steps 20000
+python -m plugsense.loop run --round 1 --policy outputs/act_round1/pretrained_model
+python -m plugsense.loop report data/loop/round0 data/loop/round1
+```
+
+On the first attempt, drag a box around the display once; it is saved and then follows the bank.
+Running the same `run` command again continues a round where it stopped.
+
+## Risks, and how they will show
+
+- **Round 0 ACT may fail most attempts away from P0.** That is expected: it is what the
+  corrections teach. If it also fails at P0, check the setup against v1 before anything else.
+- **Too few new episodes to move ACT.** Round 0 adds at most about 12 episodes to 50. If round 1
+  does not improve on held-out positions, record more corrections at P1/P3 before retraining.
+- **Back-off goes the wrong way** if the arm was stopped mid-approach; then the next stop hands over to me.
+- **The display box drifts** at rotated marks; check the `a###-before.jpg` photos.
+- **The think pauses** (0.45 s each second) make attempts slower; `--replan-steps` trades speed for how often ACT looks.
+
+## Limitations (in the write-up)
+
+- The bank on a table stands in for a car, and the plug is USB-C, not CCS or NACS, with no cable weight.
+- The person correcting is in the room.
+- The display stands in for the charger reporting a session.
+- The guard limits come from 49 replayed pushes, not from a force sensor.
+- Small numbers of attempts.
+- No claim of a new method, or of any rate beyond what was measured.
+
+## Schedule
+
+| When | Arm (Nithin) | Off-arm (Claude) |
+|---|---|---|
+| Sat Nov 28 | tape marks, `fleet setup`, round 0 (20 attempts) | done: guard, loop, build, tests |
+| Sun Nov 29 | build and train round 1 on Modal; round 1 (20 attempts) | report and plots; draft the page |
+| Mon Nov 30 | round 2 if time; record a clip of a guard stop, back-off and recovery | page, README, limitations; draft the message |
+| Tue Dec 1 | send | |
+
+## Questions for Celine (in the message, not assumptions)
+
+- What does their arm sense at the port today: force, current, or the charger's own handshake?
+- When a plug-in fails in a depot, who recovers it, and how is that recorded?
+- How much does parking vary, and do they retrain from field failures?
