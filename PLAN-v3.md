@@ -29,8 +29,9 @@ made safe to run on real hardware, improving from verified outcomes, with honest
 1. The arm goes to ACT's start pose. I place the bank at the tape mark the run asks for.
 2. The front camera finds the bank by its outline (`plugsense/locate.py`), so the display box
    follows the bank to any mark.
-3. ACT moves the arm at 30 Hz. It looks again every 30 steps (1 s). One look takes about 0.45 s
-   on the M2 with two 720p images (measured), and the arm holds still during it.
+3. ACT moves the arm at 30 Hz. It looks again every 30 steps (1 s). One look takes about 0.18 s
+   on the M2 with two 720p images once warmed up (`loop check`; the first look is slower, about
+   0.45 s), and the arm holds still during it.
 4. Every tick the guard checks servo load and motion.
    - **Stop:** the arm holds where it is, so the push force goes away, and the display is watched for 1.5 s.
    - **Lit:** done, ACT plugged it in.
@@ -95,8 +96,10 @@ which in v1 could keep pressing until a 90 s timeout.
 ```
 python -m plugsense.loop setup           # once: work area EMPTY; arm goes to ACT's start pose, then drag the work-area box
 python -m plugsense.guard calibrate      # once (already done on the logged pushes)
+python -m plugsense.loop check           # offline: files, checkpoint, time per look; no camera, no motor
 python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model --guard shadow --positions P0 --per-position 3
 python -m plugsense.loop report data/loop/round0       # check shadow_would_stop and loop_hz in data/loop/round0/episodes.jsonl
+python -m plugsense.guard headroom data/loop/round0    # how close each attempt came to each limit; suggests looser limits only from lit attempts
 python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model
 python -m plugsense.loop build --round 1 --rounds data/loop/round0 --dry-run   # look first
 python -m plugsense.loop build --round 1 --rounds data/loop/round0
@@ -105,6 +108,7 @@ modal volume ls plug-sense                              # find act_plug_train1_<
 mkdir -p outputs/act_train1 && modal volume get plug-sense act_plug_train1_<run>/checkpoints/020000/pretrained_model outputs/act_train1/
 python -m plugsense.loop run --round 1 --policy outputs/act_train1/pretrained_model
 python -m plugsense.loop report data/loop/round0 data/loop/round1
+python -m plugsense.loop plot data/loop/round0 data/loop/round1 --episode 4   # data/loop/plots/rounds.png and ep004.png
 ```
 
 On the first attempt, drag a box around the display once; it is saved and then follows the bank.
@@ -118,9 +122,11 @@ Running the same `run` command again continues a round where it stopped.
   does not improve on held-out positions, record more corrections at P1/P3 before retraining.
 - **Back-off goes the wrong way** if the arm was stopped mid-approach; then the next stop hands over to me.
 - **Guard limits too tight for ACT** (it moves differently from the replays): the shadow run shows this
-  before the guard acts. Loosen `data/guard.json` only from what the shadow run logged.
+  before the guard acts. Loosen `data/guard.json` only from what the shadow run logged:
+  `guard headroom` suggests limits from attempts that lit (stopping those would have been wrong), never from dark ones.
 - **The display box drifts** at rotated marks; check the `a###-before.jpg` photos.
-- **The think pauses** (0.45 s each second) make attempts slower; `--replan-steps` trades speed for how often ACT looks.
+- **The think pauses** (about 0.18 s each second) make attempts slower; `--replan-steps` trades speed for how often ACT looks.
+  At 0.18 s a look, `--replan-steps 15` (a look every 0.5 s) is affordable if ACT reacts too slowly at the port.
 
 ## Limitations (in the write-up)
 
