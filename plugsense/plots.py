@@ -100,7 +100,7 @@ def plot_attempt(folder: Path, episode: int, out: Path, press: float | None = No
     ax.axhline(press, color=MUTED, lw=1, ls="--")
     ax.text(t[-1], press, " pressing", va="center", fontsize=7, color=MUTED)
     for s in meta.get("stops", []):
-        ts = s["t"] - t0
+        ts = s["t"]   # the supervisor stores stop times from the start of the attempt
         ax.axvline(ts, color=TEXT, lw=1)
         label = f"{'would stop' if s.get('shadow') else 'stop'}: {s['reason']}"
         ax.text(ts, 0.88, f" {label}", transform=ax.get_xaxis_transform(), fontsize=7, color=TEXT)

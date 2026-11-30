@@ -10,7 +10,7 @@ def fake_round(folder, lits):
     with open(folder / "episodes.jsonl", "w") as f:
         for i, (pos, lit) in enumerate(lits):
             rec = {"episode_index": i, "part": "policy", "position": pos, "held_out": pos in ("P2", "P4"), "lit": lit,
-                   "seconds": 12.0, "stops": [{"t": 101.0, "reason": "press", "shadow": False}], "peak_load_sum": 600,
+                   "seconds": 12.0, "stops": [{"t": 1.0, "reason": "press", "shadow": False}], "peak_load_sum": 600,
                    "takeover": None if lit else "stops"}
             f.write(json.dumps(rec) + "\n")
             side = folder / f"ep{i:03d}"
