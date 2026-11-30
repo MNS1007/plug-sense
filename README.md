@@ -40,6 +40,23 @@ counted as failed after 90 s. The 5-trial run was logged by `plugsense.retry`.
 
 Every attempt is saved with its outcome, servo positions, loads and a photo.
 
+## In progress: ACT under a safety guard, learning from its own outcomes
+
+The next step drops the replay. ACT does every move, and deterministic code only wraps it:
+
+- **A guard** (`plugsense/guard.py`) stops the arm pressing when a joint load goes past anything
+  seen in the 49 logged pushes, when the plug is forced sideways, or when the arm presses without
+  moving for more than 1.5 s. In the logged pushes, peak load did not separate a latch from a jam
+  (median summed peak 680 lit, 616 dark), so it limits pressing time, not just force. It never steers.
+- **On a stop** the arm holds still and the display is read. Lit: done. Dark: back off to where
+  the arm was before it got stuck and let ACT try again. After two stops a person takes over with
+  the leader arm, and that correction is saved as its own episode.
+- **In rounds**, ACT is retrained on its own display-confirmed successes and the corrections,
+  and measured at tape marks it is never trained on.
+
+The plan, commands and what will be measured are in [PLAN-v3.md](PLAN-v3.md). It has not run on
+the arm yet, so there are no results for it here.
+
 ## Hardware
 
 - SO-101 follower and leader arms (Feetech STS3215), LeRobot 0.6.x
@@ -76,6 +93,10 @@ Keep a hand near the arm's power switch when any of these are running.
 - `plugsense/display.py` display reading
 - `plugsense/arm.py`, `plugsense/cameras.py` motor and camera helpers
 - `plugsense/report.py` tally of logged sessions
+- `plugsense/guard.py` safety limits for a learned policy, calibrated on logged pushes (in progress)
+- `plugsense/loop.py` ACT under the guard, takeovers, learning rounds (in progress)
+- `plugsense/locate.py` finds the power bank against a picture of the empty work area
+- `plugsense/plots.py` figures for the rounds
 - `train_act_modal.py` ACT training on a Modal GPU
 - `checkpoints/` trained ACT models (Git LFS, run `git lfs pull`)
 - `samples/` two teleoperated demonstrations with video and joint data
@@ -90,5 +111,5 @@ logging). They are not used in the results above.
 
 - One fixed port location. The retry is a replay, so it does not adapt if the port moves.
 - 20 trials per condition, counted by hand.
-- Not yet tried: retraining ACT on the saved attempts, or a second latch signal such
-  as the contact microphone.
+- Not yet tried: retraining ACT on the saved attempts (in progress, see above), or a second
+  latch signal such as the contact microphone.
