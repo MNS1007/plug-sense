@@ -253,13 +253,15 @@ def summarize(episodes: list[dict]) -> dict:
 
 
 def bad_grip_pushes(attempts: list[dict]) -> int | None:
-    """Closes that the arm went on from (towards the port) although my label says the grip was bad.
-    The labels are mine, from `grip label`, not the classifier's: it cannot be its own judge.
-    None until every such close is labelled."""
-    went_on = [c for e in attempts for c in e.get("grip", []) if c["went_on"]]
-    if not went_on or any(c.get("label") is None for c in went_on):
+    """Attempts that pushed with a bad grip: the last grasp the arm went on from and then pressed with
+    (summed load above the guard's press level) was labelled bad. A bad grasp that ACT let go of and
+    re-picked by itself before pressing does not count. The labels are mine, from `grip label`, not the
+    classifier's: it cannot be its own judge. None until every such grasp is labelled."""
+    pushed = [[c for c in e.get("grip", []) if c["went_on"] and c.get("pressed")] for e in attempts]
+    last = [p[-1] for p in pushed if p]
+    if any(c.get("label") is None for c in last):
         return None
-    return sum(c["label"] != "good" for c in went_on)
+    return sum(c["label"] != "good" for c in last)
 
 
 def attach_labels(folder: Path, episodes: list[dict]) -> list[dict]:
@@ -398,7 +400,13 @@ def cmd_run(a):
         bg, area = locate.load_setup()
     box_file = ROOT / "display_box.json"
     limits = Limits.load()
-    start = act_start_pose(a.base)
+    if fixed_box:
+        from plugsense.record import load_start, release_and_return
+        start = load_start()
+        if start is None:
+            raise SystemExit("no start pose: `python -m plugsense.record` teaches it before the first demo")
+    else:
+        start = act_start_pose(a.base)
     pull_skill = None
     if not fixed_box and LAST_TAUGHT.exists():  # v3: the plug was fixed in the gripper, so the taught pull-out applies
         raw = json.loads(LAST_TAUGHT.read_text())
@@ -488,6 +496,11 @@ def cmd_run(a):
 
     def pull_out(lit_now, box):
         """Not part of the task: get the plug out for the next attempt (your taught pull-out, started from here)."""
+        if fixed_box:
+            release_and_return(robot, start)   # let go first, so the arm never pulls on a plug in the port
+            if lit_now:
+                lines.ask("  Unplug by hand and put the plug back in the pickup area, then press Enter.")
+            return
         if not lit_now:
             return
         if pull_skill is None or isinstance(pull_skill, str):
@@ -508,14 +521,14 @@ def cmd_run(a):
     def check_grip(i: int, k: int, mode: str) -> dict:
         """The settled close: save the wrist picture (for my labels, in every mode), run the checks."""
         obs = obs_now()
-        image = f"a{i:03d}-close{k}.jpg"
+        image = f"a{i:03d}-{a.grip}-close{k}.jpg"
         cv2.imwrite(str(folder / image), bgr(obs["wrist"]))
         g_pos = float(obs["gripper.pos"])
         p_good = classifier.p_good(obs["wrist"]) if classifier else None
         decision = gripcheck_decision(g_pos, p_good)
         c = {"image": image, "episode": i, "k": k, "grip_pos": round(g_pos, 1),
              "p_good": None if p_good is None else round(p_good, 3), "decision": decision, "grip_mode": mode,
-             "went_on": not (mode == "on" and decision != "ok")}
+             "went_on": not (mode == "on" and decision != "ok"), "pressed": False}
         with open(folder / "closes.jsonl", "a") as f:
             f.write(json.dumps(c) + "\n")
         print(f"  close {k}: gripper {c['grip_pos']}, p(good) {c['p_good']}: {decision}"
@@ -527,12 +540,7 @@ def cmd_run(a):
     def regrasp() -> None:
         """Bad grip: open where it is, so the plug drops back to the table, then back to the start pose,
         and ACT picks again from a fresh look. Not recorded as something for ACT to copy."""
-        open_cmd = still_here(obs_now())
-        open_cmd["gripper.pos"] = start["gripper.pos"]
-        for _ in range(int(0.6 * HZ)):
-            robot.send_action(open_cmd)
-            time.sleep(1 / HZ)
-        to_pose(robot, start)
+        release_and_return(robot, start)
 
     try:
         for i in range(done, len(order)):
@@ -541,7 +549,10 @@ def cmd_run(a):
                       f"{'lying in the pickup area at ' + position if fixed_box else 'bank at ' + position}"
                       f"{' (held out)' if position in held_out else ''}, display dark. The arm moves to the start pose. Press Enter.")
             arm.sync_goal()
-            to_pose(robot, start)
+            if fixed_box:
+                release_and_return(robot, start)
+            else:
+                to_pose(robot, start)
             box, pose, frame = find_box()
             while box is None:
                 lines.ask("  Could not find the bank or its display box. Check it is inside the work area, then press Enter.")
@@ -551,7 +562,8 @@ def cmd_run(a):
 
             policy.reset()
             last_sent.clear()
-            sup = Supervisor(Guard(limits), time.monotonic(), a.policy_seconds, a.max_stops, shadow=a.guard == "shadow")
+            # v4: the side and press rules wait until a grasp the arm goes on from (picking presses on the table)
+            sup = Supervisor(Guard(limits, armed=not fixed_box), time.monotonic(), a.policy_seconds, a.max_stops, shadow=a.guard == "shadow")
             history, rows, held, back = [], [], None, None
             peak, outcome = 0.0, None
             watcher, grip_log, regrasps = gripcheck.CloseWatcher(), [], 0
@@ -576,7 +588,9 @@ def cmd_run(a):
                     if watcher.update(t, float(sent.get("gripper.pos", 100.0))):
                         c = check_grip(i, len(grip_log), mode)
                         grip_log.append(c)
-                        if not c["went_on"]:
+                        if c["went_on"]:
+                            sup.guard.armed = True
+                        else:
                             row["cmd"] = "regrasp"
                             rows.append(row)
                             if regrasps >= a.max_regrasps:
@@ -588,6 +602,7 @@ def cmd_run(a):
                             last_sent.clear()
                             watcher = gripcheck.CloseWatcher()
                             sup.guard.reset()
+                            sup.guard.armed = not fixed_box
                             history, held, back = [], None, None
                             continue
                 elif cmd == "hold":
@@ -602,6 +617,8 @@ def cmd_run(a):
                     robot.send_action(current)  # stop pushing before anything slow (saving, handing over)
                     outcome = cmd
                     break
+                if grip_log and grip_log[-1]["went_on"] and float(np.abs(load[:4]).sum()) > limits.press:
+                    grip_log[-1]["pressed"] = True   # this grasp reached the port and pushed
                 last_sent.update(sent)
                 dataset.add_frame({**frame_obs, **build_dataset_frame(dataset.features, sent, prefix=ACTION), "task": TASK})
                 history.append((t, current))

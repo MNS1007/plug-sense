@@ -140,8 +140,10 @@ def test_regrasp_attempts_are_not_trained_on_and_bad_grip_pushes_need_labels():
     eps = [{"episode_index": 0, "part": "policy", "held_out": False, "lit": True, "stops": [], "regrasps": 1},
            {"episode_index": 1, "part": "policy", "held_out": False, "lit": True, "stops": [], "regrasps": 0}]
     assert keep_for_training(eps) == [1]
-    a = [{"grip": [{"went_on": True, "label": "tilted"}, {"went_on": False, "label": "tilted"}]},
-         {"grip": [{"went_on": True, "label": "good"}]}]
+    a = [{"grip": [{"went_on": True, "pressed": True, "label": "tilted"}, {"went_on": False, "label": "tilted"}]},
+         {"grip": [{"went_on": True, "pressed": True, "label": "good"}]},
+         # ACT dropped a tilted grasp before pressing and re-picked well: not a push with a bad grip
+         {"grip": [{"went_on": True, "pressed": False, "label": "tilted"}, {"went_on": True, "pressed": True, "label": "good"}]}]
     assert bad_grip_pushes(a) == 1
     a[1]["grip"][0]["label"] = None
     assert bad_grip_pushes(a) is None
