@@ -1,5 +1,7 @@
 # plug-sense v3: a learned policy made safe to run, improving from its own outcomes
 
+**Superseded by [PLAN-v4.md](PLAN-v4.md) on 2026-11-30:** the setup changed (new camera angle, the plug is no longer tied to the gripper). The guard and the loop carry over.
+
 Written 2026-11-28. The result goes to RoboDock (Celine Wang, cc Zinny Weli) on Tue 2026-12-01.
 The code is written and unit-tested, and the ACT inference path was checked offline on the trained
 checkpoint. Nothing has run on the arm yet. All numbers below are targets to measure, not results.

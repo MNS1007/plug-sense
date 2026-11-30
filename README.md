@@ -54,8 +54,9 @@ The next step drops the replay. ACT does every move, and deterministic code only
 - **In rounds**, ACT is retrained on its own display-confirmed successes and the corrections,
   and measured at tape marks it is never trained on.
 
-The plan, commands and what will be measured are in [PLAN-v3.md](PLAN-v3.md). It has not run on
-the arm yet, so there are no results for it here.
+The setup has since changed: the plug is no longer tied to the gripper, so the arm must pick it up
+first. The current plan adds a grip check before plugging in: [PLAN-v4.md](PLAN-v4.md). None of this
+has run on the arm yet, so there are no results for it here.
 
 ## Hardware
 
