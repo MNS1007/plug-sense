@@ -104,3 +104,19 @@ def test_rollout_attempts_reads_only_act_ticks(tmp_path):
     (c / "signals.csv").write_text("\n".join(",".join(map(str, r)) for r in [head] + rows))
     got = rollout_attempts(tmp_path)
     assert len(got) == 1 and got[0]["label"] == "lit" and len(got[0]["t"]) == 1
+
+
+def test_recorded_demos_feed_calibrate(tmp_path):
+    import json
+    from plugsense.guard import JOINTS, recorded_demos
+    for ep, lit in ((0, True), (1, False)):
+        d = tmp_path / f"ep{ep:03d}"
+        d.mkdir()
+        (d / "meta.json").write_text(json.dumps({"episode": ep, "lit": lit}))
+        head = ["t", "cmd", "gripper_cmd"] + [f"pos_{j}" for j in JOINTS] + [f"load_{j}" for j in JOINTS]
+        rows = [[k / 30, "teleop", 5] + [2000] * 4 + [10 * (ep + 1), 100 + k, 50, 20] for k in range(30)]
+        (d / "signals.csv").write_text("\n".join(",".join(map(str, r)) for r in [head] + rows))
+    demos = recorded_demos(tmp_path)
+    assert [d["label"] for d in demos] == ["lit", "dark"]
+    lim = calibrate(demos)
+    assert lim.ceiling[1] == round(129 * 1.1) and lim.side == round(10 * 1.1)

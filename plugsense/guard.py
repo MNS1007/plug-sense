@@ -1,6 +1,7 @@
 """A safety envelope around a learned policy: it limits how hard and how long the arm presses.
 
   python -m plugsense.guard calibrate      # thresholds from every logged push, written to data/guard.json
+  python -m plugsense.guard calibrate data/v4/record/plug_pick   # from demos recorded by plugsense.record instead
   python -m plugsense.guard check          # replay the logged pushes through the guard and report
   python -m plugsense.guard headroom data/loop/round0   # how close ACT's own attempts came to each limit
 
@@ -176,6 +177,26 @@ def rollout_attempts(folder: Path) -> list[dict]:
     return out
 
 
+def recorded_demos(folder: Path) -> list[dict]:
+    """Demos saved by `plugsense.record`, in the same form as logged_pushes. A whole demo (pick, line up,
+    plug in) is one push: its highest loads are what a person needed, so they set the limits."""
+    out = []
+    for m in sorted(Path(folder).glob("ep*/meta.json")):
+        meta = json.loads(m.read_text())
+        sig = m.with_name("signals.csv")
+        if not sig.exists():
+            continue
+        rows = list(csv.DictReader(open(sig)))
+        if not rows:
+            continue
+        out.append({"path": str(m.parent), "episode": meta["episode"],
+                    "label": {True: "lit", False: "dark"}.get(meta.get("lit"), "other"),
+                    "t": np.array([float(r["t"]) for r in rows]),
+                    "pos": np.array([[float(r[f"pos_{j}"]) for j in JOINTS] for r in rows]),
+                    "load": np.array([[float(r[f"load_{j}"]) for j in JOINTS] for r in rows])})
+    return out
+
+
 def headroom(push: dict, lim: Limits) -> dict:
     """How close one attempt came to each limit: peak load as a share of the ceiling (per joint) and of
     the side limit, and the longest stretch of pressing without moving, in seconds. Above 1.0 (or above
@@ -210,7 +231,7 @@ def suggest(attempts: list[dict], lim: Limits, margin: float = 1.1) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["calibrate", "check", "headroom"])
-    ap.add_argument("rounds", nargs="*", help="headroom: data/loop/round<N> folders")
+    ap.add_argument("rounds", nargs="*", help="headroom: data/loop/round<N> folders; calibrate: data/v4/record/<name> folders")
     a = ap.parse_args()
     if a.cmd == "headroom":
         lim = Limits.load()
@@ -228,11 +249,11 @@ def main():
         else:
             print("\nNo lit attempt went over a limit: keep data/guard.json as it is.")
         return
-    pushes = logged_pushes()
+    pushes = [p for r in a.rounds for p in recorded_demos(Path(r))] if a.cmd == "calibrate" and a.rounds else logged_pushes()
     if a.cmd == "calibrate":
         lim = calibrate(pushes)
         lim.save()
-        print(f"{len(pushes)} logged pushes -> {CONFIG}\n{json.dumps(asdict(lim), indent=1)}")
+        print(f"{len(pushes)} {'recorded demos' if a.rounds else 'logged pushes'} -> {CONFIG}\n{json.dumps(asdict(lim), indent=1)}")
     else:
         lim = Limits.load()
         print(f"{len(pushes)} logged pushes, limits from {CONFIG if CONFIG.exists() else 'defaults'}")
