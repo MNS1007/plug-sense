@@ -97,6 +97,7 @@ which in v1 could keep pressing until a 90 s timeout.
 python -m plugsense.loop setup           # once: work area EMPTY; arm goes to ACT's start pose, then drag the work-area box
 python -m plugsense.guard calibrate      # once (already done on the logged pushes)
 python -m plugsense.loop check           # offline: files, checkpoint, time per look; no camera, no motor
+python -m plugsense.loop locate          # bank at P0 and at P4: the measured pose should barely jitter
 python -m plugsense.loop run --round 0 --policy outputs/act_stiff/pretrained_model --guard shadow --positions P0 --per-position 3
 python -m plugsense.loop report data/loop/round0       # check shadow_would_stop and loop_hz in data/loop/round0/episodes.jsonl
 python -m plugsense.guard headroom data/loop/round0    # how close each attempt came to each limit; suggests looser limits only from lit attempts

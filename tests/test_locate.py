@@ -40,3 +40,10 @@ def test_steady_reports_spread():
         frames.append(f)
     pose, spread = locate.steady(frames, bg)
     assert spread["found"] == 4 and abs(pose.x - 640) < 1.5 and spread["x_std_px"] < 1.5
+
+
+def test_display_box_follows_the_bank_and_stays_in_the_picture():
+    from plugsense.locate import Pose, place_box
+    pose = lambda x, y: Pose(x, y, 0.0, 160.0, 70.0, 11000.0)
+    assert place_box((-10, -5, 10, 5), pose(100, 50), (720, 1280)) == (90, 45, 110, 55)
+    assert place_box((-10, -5, 10, 5), pose(2, 2), (720, 1280))[:2] == (0, 0)

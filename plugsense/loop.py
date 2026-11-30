@@ -289,7 +289,7 @@ def cmd_setup(a):
     """The background picture must show the arm where it will be when the bank is found: at ACT's start pose."""
     from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 
-    from plugsense import fleet
+    from plugsense import locate
     from plugsense.attempt_log import FOLLOWER_PORT
 
     start = act_start_pose(a.base)
@@ -298,7 +298,7 @@ def cmd_setup(a):
     robot.connect()
     to_pose(robot, start)
     robot.disconnect()  # the motors keep holding the pose
-    fleet.cmd_setup(a)
+    locate.save_background(a)
 
 
 def cmd_run(a):
@@ -315,7 +315,7 @@ def cmd_run(a):
     from lerobot.utils.constants import ACTION, OBS_STR
     from lerobot.utils.feature_utils import build_dataset_frame, hw_to_dataset_features
 
-    from plugsense import demo, fleet, locate
+    from plugsense import demo, locate
     from plugsense.arm import Arm
     from plugsense.attempt_log import FOLLOWER_PORT, LEADER_PORT
     from plugsense.retry import LAST_TAUGHT
@@ -333,7 +333,7 @@ def cmd_run(a):
     (folder / f"run-{a.guard}.json").write_text(json.dumps(vars(a), indent=1))
     (folder / "run.json").write_text(json.dumps({"round": a.round, "dataset": f"plug_rollout{a.round}"}))
 
-    bg, area = fleet.load_setup()
+    bg, area = locate.load_setup()
     box_file = ROOT / "display_box.json"
     limits = Limits.load()
     start = act_start_pose(a.base)
@@ -389,12 +389,12 @@ def cmd_run(a):
         if pose is None:
             return None, None, frames[-1]
         if not box_file.exists():
-            box = fleet.pick_box(frames[-1], "display")
+            box = locate.pick_box(frames[-1], "display")
             if box is None:
                 return None, pose, frames[-1]
             box_file.write_text(json.dumps({"offset": [box[0] - pose.x, box[1] - pose.y, box[2] - pose.x, box[3] - pose.y]}))
         offset = json.loads(box_file.read_text())["offset"]
-        return fleet.place_box(offset, pose, frames[-1].shape), pose, frames[-1]
+        return locate.place_box(offset, pose, frames[-1].shape), pose, frames[-1]
 
     def save_part(part: str, position: str, rows: list, extra: dict) -> dict:
         index = dataset.meta.total_episodes
@@ -554,12 +554,17 @@ def cmd_run(a):
         robot.disconnect()
 
 
+def cmd_locate(a):
+    from plugsense import locate
+    locate.check_locate(a)
+
+
 def cmd_check(a):
     """Before sitting at the arm: files, the checkpoint, and how long one look takes. Opens no camera
     and moves no motor."""
     import torch
 
-    from plugsense import fleet
+    from plugsense import locate
     from plugsense.guard import CONFIG
     from plugsense.retry import LAST_TAUGHT
 
@@ -570,8 +575,8 @@ def cmd_check(a):
         print(f"  [{'ok' if ok else ('--' if ok is None else 'FAIL')}] {name}{': ' + detail if detail else ''}")
 
     print("files")
-    item("work-area picture (loop setup)", (fleet.ROOT / "setup.json").exists() and (fleet.ROOT / "background.jpg").exists(),
-         "" if (fleet.ROOT / "setup.json").exists() else "run `python -m plugsense.loop setup`")
+    item("work-area picture (loop setup)", (locate.ROOT / "setup.json").exists() and (locate.ROOT / "background.jpg").exists(),
+         "" if (locate.ROOT / "setup.json").exists() else "run `python -m plugsense.loop setup`")
     item("guard limits", CONFIG.exists(), str(CONFIG) if CONFIG.exists() else "defaults will be used; `python -m plugsense.guard calibrate`")
     item("taught pull-out (resets between attempts)", True if LAST_TAUGHT.exists() else None,
          "" if LAST_TAUGHT.exists() else "missing: you will pull the plug out by hand")
@@ -657,6 +662,9 @@ def main():
     s.add_argument("--front", type=int, default=0)
     s.add_argument("--wrist", type=int, default=1)
     s.add_argument("--device", default="mps")
+    s = sub.add_parser("locate", help="the bank sits still at a mark: how steady is its measured pose")
+    s.add_argument("--front", type=int, default=0)
+    s.add_argument("--frames", type=int, default=60)
     s = sub.add_parser("check", help="offline: files, checkpoint and look time; no camera, no motor")
     s.add_argument("--policy", default="outputs/act_stiff/pretrained_model")
     s.add_argument("--base", default="plug_act_stiff")
@@ -675,7 +683,7 @@ def main():
     s.add_argument("--rounds", nargs="+", required=True, help="earlier round folders to take episodes from")
     s.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    {"setup": cmd_setup, "check": cmd_check, "run": cmd_run, "report": cmd_report, "plot": cmd_plot, "build": cmd_build}[a.cmd](a)
+    {"setup": cmd_setup, "locate": cmd_locate, "check": cmd_check, "run": cmd_run, "report": cmd_report, "plot": cmd_plot, "build": cmd_build}[a.cmd](a)
 
 
 if __name__ == "__main__":
