@@ -35,9 +35,27 @@ from recorded data, like the guard.
 ## Blockers (answers needed before steps 5 onward)
 
 1. Can the front camera still see the power bank's display? If not, there is no success check.
-2. Where does the plug start: one spot or anywhere in an area? Is the cable attached and loose?
-3. Hours at the arm over the next two days.
+2. ~~Where does the plug start?~~ Answered 11-30: USB-A end stays in the USB hub; the C end lies flat
+   on the table, not hanging. The hub must not move between demos (the cable's reach sets the pickup area).
+3. ~~Hours~~ Answered 11-30: as many as needed; Wed Dec 3 is fixed.
 4. Does the bank stay at one mark, or move between marks as in v3? (Plan below assumes one mark first.)
+
+## What a re-grasp actually does
+
+- The check runs when the jaws close and settle, while the plug is still on the table. A bad grip
+  opens the jaws there, so the plug drops a few mm, not from a height.
+- The arm goes back to the start pose, ACT is reset, and ACT picks again from what the cameras see.
+- The classifier only says good or bad. It does not tell the arm which way to turn. The correction
+  comes from ACT seeing the plug again.
+- Risk: ACT gives the same output for the same picture. If letting go barely moves the plug, the
+  second grasp can repeat the first mistake. Two things handle this:
+  - demos must cover many plug angles and cable curves, including the plug lying where a bad grasp
+    left it (ordinary good picks, kept in the dataset);
+  - after 2 bad re-grasps I take over, and that fix is saved as a correction for retraining.
+- Measured: how often a re-grasp repeats the bad grip. If it is high, the next step is a learned
+  fix, not a scripted nudge.
+- The flat C end needs a wrist turn between pick and plug-in, and the cable can twist the plug in the
+  jaws after a good grasp. Both show up as line-up failures in the report.
 
 ## Steps
 
