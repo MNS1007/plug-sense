@@ -48,7 +48,7 @@ from recorded data, like the guard.
 | 3 | `grip`: closure check calibrated from recordings; labelling tool; classifier train and eval (split by episode) | Claude | done (tested on drawn pictures) |
 | 4 | Grip gate in the run loop: pause at close, check, re-grasp from the start pose, shadow mode | Claude | done (untested on arm) |
 | 5 | Setup: new camera angle, display box, `loop check` | Nithin | |
-| 6 | Record about 60 demos with the plug starting at varied spots, including some deliberately bad grips that are re-grasped | Nithin | |
+| 6 | Record about 60 demos that light the display, plug starting at P0, P1, P3 only. Separately, about 40 deliberate bad closes (tilted, or about 10 on nothing): hold still, press Enter, answer N, so they stay out of ACT's data | Nithin | |
 | 7 | Label the close frames (good / tilted / missed); train the grip classifier; recalibrate the guard from the new loads | both | |
 | 8 | Train ACT on Modal overnight | Claude starts it, Nithin runs the command | |
 | 9 | Shadow run: grip check and guard only log | Nithin | |
@@ -65,6 +65,8 @@ python -m plugsense.record --name plug_pick --episodes 60
 # 7: label the wrist picture at every close, then the two checks and the guard
 python -m plugsense.grip label data/v4/record/plug_pick          # g good, t tilted, m missed
 python -m plugsense.grip closure data/v4/record/plug_pick        # saves data/v4/grip.json only if a miss and a hold are clearly apart
+# look at a few data/v4/record/plug_pick/ep*/close*.jpg first: if the plug is small in the picture,
+# pass the box around the jaws, e.g. --crop 400,300,900,720
 python -m plugsense.grip train data/v4/record/plug_pick          # outputs/grip/, prints accuracy on held-out episodes
 python -m plugsense.guard calibrate data/v4/record/plug_pick     # new limits into data/guard.json
 
@@ -79,7 +81,7 @@ python -m plugsense.loop run --tag v4 --round 0 --box fixed --base plug_pick --p
 
 # 10: plain ACT vs the grip check, interleaved (each position once per mode)
 python -m plugsense.loop run --tag v4 --round 1 --box fixed --base plug_pick --policy outputs/act_pick/pretrained_model \
-    --grip compare --policy-seconds 60
+    --grip compare --per-position 3 --per-held-out 3 --policy-seconds 60        # 15 positions x 2 modes = 30 attempts
 python -m plugsense.grip label data/loop/v4round1                # my labels on every close, both modes
 python -m plugsense.loop report data/loop/v4round1               # by_grip_mode: lit, re-grasps, pushes with a bad grip
 ```
@@ -88,6 +90,12 @@ Positions P0..P4 are now tape marks for where the plug starts. P2 and P4 stay he
 
 ## Design decisions
 
+- **Let go before moving**: at the end of every demo and attempt the gripper opens where it is before
+  the arm moves, so a plug still in the port is never pulled.
+- **The guard waits for a grasp**: picking presses on the table and stands still, which is normal, so
+  only the load ceiling applies until a grasp the arm goes on from; then side and press are armed.
+- **Bad-grip pushes** count an attempt once: its last grasp that pressed (load above the press level)
+  was labelled bad. A bad grasp ACT dropped and re-picked by itself before pressing does not count.
 - **Re-grasp from the start pose**, not mid-air: ACT restarted with an empty hand above the table is
   outside what it was shown. Open, go to start, reset ACT, pick again. The demos must include picks
   from wherever a dropped plug lands.
