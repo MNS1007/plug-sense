@@ -10,10 +10,19 @@ Unlike it, each episode also saves what the checks need, under data/v4/record/<n
   closes.jsonl        one line per close: image, episode, gripper command and measured position
   episodes.jsonl      one line per episode: kept in the dataset or not, lit or not, seconds, closes
 
-An episode ends once the power bank's display has been lit for 1 s, or when you press Enter.
-A demo that did not light the display is not added to the dataset (ACT should only copy ones that
-worked), but its signals and close pictures are still saved: a bad grip is exactly what the grip
-classifier needs to see. Make some on purpose: grab the plug tilted, see it, put it down, pick again.
+Every demo starts from the same start pose (arm raised over the pickup area, gripper OPEN), taught
+once on the first run and saved to data/v4/start.json. The arm moves there by itself before each demo,
+then you match the leader to it. ACT's runs start from this pose too.
+
+An episode ends once the power bank's display has been lit for 1 s, or when you press Enter. Then the
+gripper lets go of the plug where it is and the arm goes back to the start pose; you unplug by hand
+and put the plug back in the pickup area.
+
+Only demos that lit the display go into the dataset: ACT copies everything in it.
+Bad grips for the grip classifier are separate demos that do NOT go in:
+  grab the plug tilted (or close on nothing), hold still a moment, press Enter, answer N.
+Their wrist pictures and signals are still saved. Aim for about 40 bad closes, including about 10 on nothing.
+Record only with the plug starting at P0, P1 and P3: P2 and P4 are kept for testing.
 
 KEEP A HAND NEAR THE POWER SWITCH.
 """
@@ -31,6 +40,22 @@ from plugsense.loop import HZ, LEROBOT_DATA, TASK, Lines, write_rows
 
 ROOT = Path(__file__).resolve().parent.parent / "data" / "v4"
 BOX = ROOT / "display_box.json"
+START = ROOT / "start.json"
+
+
+def load_start() -> dict | None:
+    return json.loads(START.read_text())["pose"] if START.exists() else None
+
+
+def release_and_return(robot, start: dict, seconds: float = 0.6) -> None:
+    """Open the gripper where the arm is, so the plug is let go before anything moves, then go to start."""
+    from plugsense.loop import to_pose
+    here = {k: v for k, v in robot.get_observation().items() if k.endswith(".pos")}
+    here["gripper.pos"] = start["gripper.pos"]
+    for _ in range(int(seconds * HZ)):
+        robot.send_action(here)
+        time.sleep(1 / HZ)
+    to_pose(robot, start)
 
 
 def episode_end(lit_since: float | None, t: float, lit: bool, hold_s: float = 1.0) -> tuple[float | None, bool]:
@@ -48,6 +73,7 @@ def main():
     ap.add_argument("--front", type=int, default=0)
     ap.add_argument("--wrist", type=int, default=1)
     ap.add_argument("--new-box", action="store_true", help="drag the display box again (after moving the bank or camera)")
+    ap.add_argument("--new-start", action="store_true", help="teach the start pose again")
     ap.add_argument("--no-display", action="store_true", help="the front camera cannot see the display: end each episode with Enter")
     a = ap.parse_args()
 
@@ -62,6 +88,7 @@ def main():
     from plugsense import demo, locate
     from plugsense.arm import Arm
     from plugsense.attempt_log import FOLLOWER_PORT, LEADER_PORT
+    from plugsense.loop import to_pose
 
     folder = ROOT / "record" / a.name
     folder.mkdir(parents=True, exist_ok=True)
@@ -94,12 +121,29 @@ def main():
             BOX.parent.mkdir(parents=True, exist_ok=True)
             BOX.write_text(json.dumps({"box": list(box)}))
 
+    start = load_start()
+    if start is None or a.new_start:
+        lines.ask("Teach the START pose with the leader: arm raised over the pickup area, gripper OPEN. Press Enter to begin.")
+        if not demo.wait_for_match(robot, leader, tolerance=5.0):
+            raise SystemExit("leader not matched")
+        lines.drain()
+        print("  Move to the start pose, then press Enter.")
+        while not lines.pressed():
+            robot.send_action(leader.get_action())
+            time.sleep(1 / HZ)
+        start = {k: float(v) for k, v in robot.get_observation().items() if k.endswith(".pos")}
+        if start["gripper.pos"] < grip.CLOSED_BELOW + 10:
+            raise SystemExit(f"the gripper is at {start['gripper.pos']:.0f} in that pose: open it wider and teach again (--new-start)")
+        START.write_text(json.dumps({"pose": start}, indent=1))
+        print(f"  saved {START}")
+
     log = folder / "episodes.jsonl"
     n = len(log.read_text().splitlines()) if log.exists() else 0     # side-data episode number, kept or not
     try:
         while dataset.meta.total_episodes < a.episodes:
             lines.ask(f"\nDemo {n} (dataset has {dataset.meta.total_episodes}/{a.episodes}): plug OUT, lying in the pickup area, "
-                      "display dark. Press Enter.")
+                      "display dark. The arm goes to the start pose. Press Enter.")
+            to_pose(robot, start)
             if not demo.wait_for_match(robot, leader, tolerance=5.0):
                 continue
             dark = display.share(bgr(robot.get_observation()["front"]), box) if box else 0.0
@@ -133,10 +177,7 @@ def main():
                 dataset.add_frame({**build_dataset_frame(dataset.features, obs, prefix=OBS_STR),
                                    **build_dataset_frame(dataset.features, sent, prefix=ACTION), "task": TASK})
                 time.sleep(max(0.0, 1 / HZ - (time.monotonic() - t)))
-            hold = {k: v for k, v in robot.get_observation().items() if k.endswith(".pos")}
-            if rows:
-                hold["gripper.pos"] = rows[-1]["gripper_cmd"]   # keep the squeeze: the measured opening would loosen it
-            robot.send_action(hold)
+            release_and_return(robot, start)   # let go of the plug before moving, so the port is never pulled
             seconds = round(time.monotonic() - t0, 1)
             if box and not lit:
                 keep = lines.ask("  The display did not light. Keep it in the dataset anyway? [y/N] ").strip().lower() == "y"
