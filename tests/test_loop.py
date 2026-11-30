@@ -116,3 +116,37 @@ def test_stopped_successes_are_not_trained_on():
 def test_held_out_positions_get_more_attempts():
     o = loop.make_order(["P0", "P2"], 3, 1, held_out=["P2"], per_held_out=6)
     assert o.count("P0") == 3 and o.count("P2") == 6
+
+
+def test_grip_decision_skips_checks_that_are_not_ready():
+    from plugsense.grip import Closure
+    from plugsense.loop import grip_decision
+    c = Closure(held_above=5.0)
+    assert grip_decision(2.0, 0.9, c) == "missed"
+    assert grip_decision(8.0, 0.2, c) == "tilted"
+    assert grip_decision(8.0, 0.9, c) == "ok"
+    assert grip_decision(2.0, None, None) == "ok"          # nothing calibrated: never guess
+
+
+def test_compare_runs_each_position_once_per_mode():
+    from plugsense.loop import with_grip_modes
+    pairs = with_grip_modes(["P0", "P1", "P0"], "compare", seed=1)
+    assert sorted(map(tuple, pairs)) == sorted([("P0", "off"), ("P0", "on"), ("P1", "off"), ("P1", "on"), ("P0", "off"), ("P0", "on")])
+    assert with_grip_modes(["P0"], "on", 1) == [["P0", "on"]]
+
+
+def test_regrasp_attempts_are_not_trained_on_and_bad_grip_pushes_need_labels():
+    from plugsense.loop import bad_grip_pushes, keep_for_training
+    eps = [{"episode_index": 0, "part": "policy", "held_out": False, "lit": True, "stops": [], "regrasps": 1},
+           {"episode_index": 1, "part": "policy", "held_out": False, "lit": True, "stops": [], "regrasps": 0}]
+    assert keep_for_training(eps) == [1]
+    a = [{"grip": [{"went_on": True, "label": "tilted"}, {"went_on": False, "label": "tilted"}]},
+         {"grip": [{"went_on": True, "label": "good"}]}]
+    assert bad_grip_pushes(a) == 1
+    a[1]["grip"][0]["label"] = None
+    assert bad_grip_pushes(a) is None
+
+
+def test_back_target_with_no_history():
+    from plugsense.loop import back_target
+    assert back_target([], 1.0, 0.8) is None
