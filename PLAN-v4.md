@@ -44,9 +44,9 @@ from recorded data, like the guard.
 | # | Step | Who | Status |
 |---|---|---|---|
 | 1 | This plan | Claude | done |
-| 2 | `record`: teleop demos into a LeRobot dataset, plus servo load, gripper traces, the wrist frame at each close, and display-checked success | Claude | code |
-| 3 | `grip`: closure check calibrated from recordings; labelling tool; classifier train and eval (split by episode) | Claude | code |
-| 4 | Grip gate in the run loop: pause at close, check, re-grasp from the start pose, shadow mode | Claude | code |
+| 2 | `record`: teleop demos into a LeRobot dataset, plus servo load, gripper traces, the wrist frame at each close, and display-checked success | Claude | done (untested on arm) |
+| 3 | `grip`: closure check calibrated from recordings; labelling tool; classifier train and eval (split by episode) | Claude | done (tested on drawn pictures) |
+| 4 | Grip gate in the run loop: pause at close, check, re-grasp from the start pose, shadow mode | Claude | done (untested on arm) |
 | 5 | Setup: new camera angle, display box, `loop check` | Nithin | |
 | 6 | Record about 60 demos with the plug starting at varied spots, including some deliberately bad grips that are re-grasped | Nithin | |
 | 7 | Label the close frames (good / tilted / missed); train the grip classifier; recalibrate the guard from the new loads | both | |
@@ -55,6 +55,36 @@ from recorded data, like the guard.
 | 10 | 15 attempts plain ACT and 15 with the grip check, interleaved | Nithin | |
 | 11 | Report, plots, a clip (bad grip, re-grasp, plug in), results page, message draft | Claude | |
 | 12 | Send | Nithin | Wed Dec 3 |
+
+## Commands (Nithin runs these; conda env `lerobot`, in ~/developer/plug-sense)
+
+```
+# 5-6: record demos (asks for the display box the first time; --no-display if the camera cannot see it)
+python -m plugsense.record --name plug_pick --episodes 60
+
+# 7: label the wrist picture at every close, then the two checks and the guard
+python -m plugsense.grip label data/v4/record/plug_pick          # g good, t tilted, m missed
+python -m plugsense.grip closure data/v4/record/plug_pick        # saves data/v4/grip.json only if a miss and a hold are clearly apart
+python -m plugsense.grip train data/v4/record/plug_pick          # outputs/grip/, prints accuracy on held-out episodes
+python -m plugsense.guard calibrate data/v4/record/plug_pick     # new limits into data/guard.json
+
+# 8: ACT on Modal
+modal run --detach train_act_modal.py --dataset plug_pick --steps 20000
+modal volume ls plug-sense                                       # find act_plug_pick_<run>
+mkdir -p outputs/act_pick && modal volume get plug-sense act_plug_pick_<run>/checkpoints/020000/pretrained_model outputs/act_pick/
+
+# 9: shadow: guard and grip check only write down what they would do
+python -m plugsense.loop run --tag v4 --round 0 --box fixed --base plug_pick --policy outputs/act_pick/pretrained_model \
+    --guard shadow --grip shadow --positions P0 --per-position 3 --policy-seconds 60
+
+# 10: plain ACT vs the grip check, interleaved (each position once per mode)
+python -m plugsense.loop run --tag v4 --round 1 --box fixed --base plug_pick --policy outputs/act_pick/pretrained_model \
+    --grip compare --policy-seconds 60
+python -m plugsense.grip label data/loop/v4round1                # my labels on every close, both modes
+python -m plugsense.loop report data/loop/v4round1               # by_grip_mode: lit, re-grasps, pushes with a bad grip
+```
+
+Positions P0..P4 are now tape marks for where the plug starts. P2 and P4 stay held out.
 
 ## Design decisions
 
