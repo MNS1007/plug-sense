@@ -72,3 +72,17 @@ def test_classifier_learns_straight_from_tilted(tmp_path):
     clf = grip.GripClassifier(tmp_path / "model", "cpu")
     assert clf.p_good(cv2.cvtColor(picture(0, 999), cv2.COLOR_BGR2RGB)) > clf.p_good(cv2.cvtColor(picture(35, 999), cv2.COLOR_BGR2RGB))
     assert rep["val"]["accuracy"] >= 0.75
+
+
+def test_a_gripper_that_starts_closed_is_not_a_grasp():
+    w = grip.CloseWatcher()
+    t = np.arange(0, 3, 1 / 30)
+    cmd = np.where(t < 1.0, 2.0, np.where(t < 1.5, 60.0, 2.0))     # closed at the start, opens, closes
+    fired = [round(float(x), 2) for x, c in zip(t, cmd) if w.update(x, c)]
+    assert len(fired) == 1 and fired[0] >= 1.9
+
+
+def test_crop_is_applied_before_resize():
+    img = np.zeros((720, 1280, 3), np.uint8)
+    img[100:200, 100:200] = 255
+    assert grip.prep(img, (100, 100, 200, 200)).mean() > grip.prep(img).mean() + 1

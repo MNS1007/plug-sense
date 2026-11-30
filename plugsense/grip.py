@@ -56,15 +56,19 @@ def close_events(t, cmd, closed_below: float = CLOSED_BELOW, settle_s: float = S
 
 
 class CloseWatcher:
-    """The same rule, tick by tick, for the live loop."""
+    """The same rule, tick by tick, for the live loop. It counts a close only after it has seen the
+    gripper open (command above `open_above`), so a gripper that starts closed is not a grasp."""
 
-    def __init__(self, closed_below: float = CLOSED_BELOW, settle_s: float = SETTLE_S):
-        self.closed_below, self.settle_s = closed_below, settle_s
+    def __init__(self, closed_below: float = CLOSED_BELOW, settle_s: float = SETTLE_S, open_above: float = CLOSED_BELOW + 10):
+        self.closed_below, self.settle_s, self.open_above = closed_below, settle_s, open_above
         self.since: float | None = None
         self.reported = False
+        self.seen_open = False
 
     def update(self, t: float, cmd: float) -> bool:
-        if cmd >= self.closed_below:
+        if cmd >= self.open_above:
+            self.seen_open = True
+        if cmd >= self.closed_below or not self.seen_open:
             self.since, self.reported = None, False
             return False
         if self.since is None:
@@ -139,10 +143,15 @@ def split_by_episode(items: list[dict], val_share: float = 0.25, seed: int = 0) 
 
 # ---------------------------------------------------------------- the wrist classifier
 
-def prep(rgb: np.ndarray) -> np.ndarray:
+def prep(rgb: np.ndarray, crop=None) -> np.ndarray:
     """The one preprocessing used in training and in the loop: RGB uint8 HxWx3 -> normalised 3x224x224.
-    The whole frame is resized without cropping, so nothing the jaws hold is cut off."""
+    crop (x0, y0, x1, y1): the part of the wrist picture where the jaws hold the plug. The wrist
+    camera moves with the jaws, so one crop fits every frame, and the plug gets more of the 224 pixels.
+    Without a crop the whole frame is squashed, which may leave the plug only a few pixels wide."""
     import cv2
+    if crop is not None:
+        x0, y0, x1, y1 = crop
+        rgb = rgb[y0:y1, x0:x1]
     x = cv2.resize(rgb, (SIZE, SIZE), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
     return ((x - MEAN) / STD).transpose(2, 0, 1)
 
@@ -173,7 +182,8 @@ def jitter(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return np.roll(x, (dy, dx), axis=(1, 2))
 
 
-def train(items: list[dict], out: Path = MODEL, epochs: int = 12, device: str = "mps", pretrained: bool = True, seed: int = 0) -> dict:
+def train(items: list[dict], out: Path = MODEL, epochs: int = 12, device: str = "mps", pretrained: bool = True, seed: int = 0,
+          crop=None) -> dict:
     import torch
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
@@ -181,7 +191,7 @@ def train(items: list[dict], out: Path = MODEL, epochs: int = 12, device: str = 
     tr, val = split_by_episode(labelled, seed=seed)
     if not tr:
         raise SystemExit("no labelled close frames: run `python -m plugsense.grip label <session>` first")
-    X = {c["path"]: prep(read_rgb(c["path"])) for c in labelled}
+    X = {c["path"]: prep(read_rgb(c["path"]), crop) for c in labelled}
     model = make_model(pretrained).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
     ys = np.array([target(c["label"]) for c in tr])
@@ -200,11 +210,12 @@ def train(items: list[dict], out: Path = MODEL, epochs: int = 12, device: str = 
             opt.step()
     out.mkdir(parents=True, exist_ok=True)
     torch.save(model.state_dict(), out / "model.pt")
+    (out / "meta.json").write_text(json.dumps({"crop": crop}))
     report = {"train_frames": len(tr), "val_frames": len(val),
               "train_episodes": len({(c['session'], c['episode']) for c in tr}),
               "val_episodes": len({(c['session'], c['episode']) for c in val}),
               "val": evaluate(GripClassifier(out, device, model=model), val) if val else None}
-    (out / "meta.json").write_text(json.dumps({"size": SIZE, "classes": ["not_good", "good"], "epochs": epochs,
+    (out / "meta.json").write_text(json.dumps({"size": SIZE, "classes": ["not_good", "good"], "epochs": epochs, "crop": crop,
                                                "val_episodes": sorted(f"{s}/{e}" for s, e in {(c['session'], c['episode']) for c in val}),
                                                **report}, indent=1))
     return report
@@ -214,6 +225,8 @@ class GripClassifier:
     def __init__(self, folder: Path = MODEL, device: str = "mps", model=None):
         import torch
         self.device = device
+        meta = Path(folder) / "meta.json"
+        self.crop = json.loads(meta.read_text()).get("crop") if meta.exists() else None
         if model is None:
             model = make_model(pretrained=False)
             model.load_state_dict(torch.load(Path(folder) / "model.pt", map_location="cpu"))
@@ -223,7 +236,7 @@ class GripClassifier:
     def p_good(self, rgb: np.ndarray) -> float:
         import torch
         with torch.no_grad():
-            x = torch.tensor(prep(rgb)[None], dtype=torch.float32, device=self.device)
+            x = torch.tensor(prep(rgb, self.crop)[None], dtype=torch.float32, device=self.device)
             return float(torch.softmax(self.model(x), 1)[0, 1])
 
 
@@ -270,6 +283,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=12)
     ap.add_argument("--device", default="mps")
     ap.add_argument("--threshold", type=float, default=0.5)
+    ap.add_argument("--crop", help="x0,y0,x1,y1 of the wrist picture around the jaws (train only; look at the close pictures first)")
     a = ap.parse_args()
     sessions = [Path(s) for s in a.sessions]
     if a.cmd == "label":
@@ -284,7 +298,8 @@ def main():
             closure.save()
             print(f"saved {CONFIG}: {asdict(closure)}")
     elif a.cmd == "train":
-        print(json.dumps(train(closes(sessions), epochs=a.epochs, device=a.device), indent=1))
+        crop = [int(v) for v in a.crop.split(",")] if a.crop else None
+        print(json.dumps(train(closes(sessions), epochs=a.epochs, device=a.device, crop=crop), indent=1))
     else:
         meta = json.loads((MODEL / "meta.json").read_text())
         held_out = set(meta["val_episodes"])

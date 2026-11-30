@@ -120,3 +120,10 @@ def test_recorded_demos_feed_calibrate(tmp_path):
     assert [d["label"] for d in demos] == ["lit", "dark"]
     lim = calibrate(demos)
     assert lim.ceiling[1] == round(129 * 1.1) and lim.side == round(10 * 1.1)
+
+
+def test_unarmed_guard_only_has_the_ceiling():
+    g = Guard(LIM, armed=False)
+    for k in range(150):
+        assert g.update(k / 50, POS, [180, 250, 200, 40]) is None     # side load and pressing while still
+    assert g.update(3.0, POS, [50, 700, 100, 40]) == "ceiling"

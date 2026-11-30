@@ -60,8 +60,12 @@ class Limits:
 class Guard:
     """Feed it every control tick. update() returns None, or the reason to stop pressing."""
 
-    def __init__(self, limits: Limits | None = None):
+    def __init__(self, limits: Limits | None = None, armed: bool = True):
+        """armed=False: only the ceiling applies. Picking a loose plug off the table means pressing
+        down and standing still under load, which is normal there, so the side and press rules are
+        armed only once the plug is held (see plugsense.loop)."""
         self.lim = limits or Limits()
+        self.armed = armed
         self.reset()
 
     def reset(self) -> None:
@@ -74,6 +78,8 @@ class Guard:
         load = np.abs(np.asarray(load, float)[:4])
         if np.any(load > np.asarray(self.lim.ceiling)):
             return "ceiling"
+        if not self.armed:
+            return None
         if load[PAN] > self.lim.side:
             return "side"
         self.hist.append((t, pos))
