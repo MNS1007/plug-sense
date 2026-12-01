@@ -2,7 +2,7 @@
 
 Written 2026-11-30. Replaces v3 (`PLAN-v3.md`) because the setup changed: the camera angle moved and
 the plug is no longer tied to the gripper. The arm must pick the plug from the table, line it up and
-plug it in. Send to RoboDock (Celine Wang, cc Zinny Weli) moves from Dec 1 to **Wed Dec 3**.
+plug it in. Send to RoboDock (Celine Wang, cc Zinny Weli) moves from Dec 1 to **Wed Dec 2**.
 Nothing below has run on the arm yet.
 
 ## The idea
@@ -72,7 +72,7 @@ from recorded data, like the guard.
 | 9 | Shadow run: grip check and guard only log | Nithin | |
 | 10 | 15 attempts plain ACT and 15 with the grip check, interleaved | Nithin | |
 | 11 | Report, plots, a clip (bad grip, re-grasp, plug in), results page, message draft | Claude | |
-| 12 | Send | Nithin | Wed Dec 3 |
+| 12 | Send | Nithin | Wed Dec 2 |
 
 ## Commands (Nithin runs these; conda env `lerobot`, in ~/developer/plug-sense)
 
