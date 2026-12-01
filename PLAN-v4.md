@@ -37,7 +37,7 @@ from recorded data, like the guard.
 1. Can the front camera still see the power bank's display? If not, there is no success check.
 2. ~~Where does the plug start?~~ Answered 11-30: USB-A end stays in the USB hub; the C end lies flat
    on the table, not hanging. The hub must not move between demos (the cable's reach sets the pickup area).
-3. ~~Hours~~ Answered 11-30: as many as needed; Wed Dec 3 is fixed.
+3. ~~Hours~~ Answered 11-30: as many as needed; Wednesday (Dec 2) is fixed.
 4. Does the bank stay at one mark, or move between marks as in v3? (Plan below assumes one mark first.)
 
 ## What a re-grasp actually does
