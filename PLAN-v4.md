@@ -2,7 +2,7 @@
 
 Written 2026-11-30. Replaces v3 (`PLAN-v3.md`) because the setup changed: the camera angle moved and
 the plug is no longer tied to the gripper. The arm must pick the plug from the table, line it up and
-plug it in. Send to RoboDock (Celine Wang, cc Zinny Weli) moves from Dec 1 to **Wed Dec 2**.
+plug it in.
 Nothing below has run on the arm yet.
 
 ## The idea
@@ -34,11 +34,10 @@ from recorded data, like the guard.
 
 ## Blockers (answers needed before steps 5 onward)
 
-1. Can the front camera still see the power bank's display? If not, there is no success check.
+1. ~~Can the front camera see the display?~~ Answered 12-01: yes, from the camera moved to face the arm; it lights red.
 2. ~~Where does the plug start?~~ Answered 11-30: USB-A end stays in the USB hub; the C end lies flat
    on the table, not hanging. The hub must not move between demos (the cable's reach sets the pickup area).
-3. ~~Hours~~ Answered 11-30: as many as needed; Wednesday (Dec 2) is fixed.
-4. Does the bank stay at one mark, or move between marks as in v3? (Plan below assumes one mark first.)
+3. Does the bank stay at one mark, or move between marks as in v3? (Plan below assumes one mark first.)
 
 ## What a re-grasp actually does
 
@@ -71,8 +70,7 @@ from recorded data, like the guard.
 | 8 | Train ACT on Modal overnight | Claude starts it, Nithin runs the command | |
 | 9 | Shadow run: grip check and guard only log | Nithin | |
 | 10 | 15 attempts plain ACT and 15 with the grip check, interleaved | Nithin | |
-| 11 | Report, plots, a clip (bad grip, re-grasp, plug in), results page, message draft | Claude | |
-| 12 | Send | Nithin | Wed Dec 2 |
+| 11 | Report, plots, a clip (bad grip, re-grasp, plug in), results page | Claude | |
 
 ## Commands (Nithin runs these; conda env `lerobot`, in ~/developer/plug-sense)
 

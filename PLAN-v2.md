@@ -1,6 +1,6 @@
 # plug-sense v2: plug in anywhere in the parking window, and know at contact
 
-Written 2026-11-17. Send results to RoboDock (Celine Wang) on Tue 2026-12-01.
+Written 2026-11-17.
 Nothing in v2 has been run yet. Numbers below are targets to measure, not claims.
 
 ## What v1 showed and left open
@@ -57,7 +57,7 @@ The contact classifier starts from the 50 labelled pushes already in data/ (35 s
 7 overrun). There are no MISSED examples yet, so misses come from positions P1 to P4.
 Validation is leave-one-position-out, so the classifier is never tested on the position it was trained on.
 
-## Report (Dec 1)
+## Report
 
 - Latch rate by method and position, with Wilson 95% intervals.
 - Time to latch: median and 90th percentile.
@@ -68,14 +68,3 @@ Validation is leave-one-position-out, so the classifier is never tested on the p
 
 Not claimed: a new method (visual alignment for insertion is known: InsertionNet, EasyInsert),
 millimetre accuracy, or any rate beyond what was measured.
-
-## Schedule
-
-| When | Arm work (Nithin) | Off-arm work (Claude) |
-|---|---|---|
-| Wed-Fri Nov 18-20 | (Almond PR 1 week) | position logging, trial runner for A/B/C, classifier v0 on the 50 pushes |
-| Sat-Sun Nov 21-22 | mark positions, block A (25), start B | analysis script, Wilson intervals, plots |
-| Tue-Wed Nov 24-25 | finish B, collect fine-net data at P1-P4 | retrain the fine net, classifier on new pushes |
-| Thu Nov 26 | Thanksgiving | |
-| Fri-Sun Nov 27-29 | block C (50) | retry by cause, report generation |
-| Mon Nov 30 | re-run anything that broke | results page, clip cut, Dec 1 message draft |

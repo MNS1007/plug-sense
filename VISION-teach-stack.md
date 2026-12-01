@@ -40,7 +40,7 @@ each other.
 Kill or pivot points: if narration does not beat captions (step 1), stop and write it up. If the
 benchmark shows a signal adds nothing, drop it from the device.
 
-## First tasks for the new session (start Fri 2026-11-20)
+## First tasks
 
 All off-arm. Nithin runs anything that moves the arm.
 
@@ -68,15 +68,3 @@ All off-arm. Nithin runs anything that moves the arm.
   2 = iPhone; 3 = FaceTime.
 - Always pass `--robot.max_relative_target=10` (float 10.0 in Python).
 - Mac is an M2 with 16GB: train on Modal (`train_act_modal.py`), not locally.
-
-## Working rules
-
-- Commit as MNS1007, no co-author or Claude trailer. Small commits.
-- For anything that moves the arm, write the command for Nithin to run; don't run it.
-- Write results plainly: no overclaiming, no em dashes in anything he sends out.
-- Don't publish, post or push anywhere public without his OK.
-
-## Schedule anchors
-
-- Thu 2026-11-26 Thanksgiving. Rollouts Fri-Sun Nov 27-29. RoboDock send Tue Dec 1.
-- The month's experiment ends Dec 17. Almond PRs run in a separate session.

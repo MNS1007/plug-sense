@@ -2,7 +2,7 @@
 
 **Superseded by [PLAN-v4.md](PLAN-v4.md) on 2026-11-30:** the setup changed (new camera angle, the plug is no longer tied to the gripper). The guard and the loop carry over.
 
-Written 2026-11-28. The result goes to RoboDock (Celine Wang, cc Zinny Weli) on Tue 2026-12-01.
+Written 2026-11-28.
 The code is written and unit-tested, and the ACT inference path was checked offline on the trained
 checkpoint. Nothing has run on the arm yet. All numbers below are targets to measure, not results.
 
@@ -139,18 +139,3 @@ Running the same `run` command again continues a round where it stopped.
 - The guard limits come from 49 replayed pushes, not from a force sensor.
 - Small numbers of attempts.
 - No claim of a new method, or of any rate beyond what was measured.
-
-## Schedule
-
-| When | Arm (Nithin) | Off-arm (Claude) |
-|---|---|---|
-| Sat Nov 28 | tape marks, `loop setup`, shadow run (3 at P0), round 0 (21 attempts) | done: guard, loop, build, tests |
-| Sun Nov 29 | build and train round 1 on Modal; round 1 (21 attempts) | report and plots; draft the page |
-| Mon Nov 30 | round 2 if time; record a clip of a guard stop, back-off and recovery | page, README, limitations; draft the message |
-| Tue Dec 1 | send | |
-
-## Questions for Celine (in the message, not assumptions)
-
-- What does their arm sense at the port today: force, current, or the charger's own handshake?
-- When a plug-in fails in a depot, who recovers it, and how is that recorded?
-- How much does parking vary, and do they retrain from field failures?

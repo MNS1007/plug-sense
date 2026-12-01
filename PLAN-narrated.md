@@ -1,7 +1,6 @@
 # Narrated teaching: does the teacher's voice beat a machine's caption?
 
-Written 2026-11-19. Start Fri 2026-11-20. Nothing here has been run yet; numbers are targets.
-Background: reports/Egocentric robot teaching wearables.md (market scan, 2026-11-19).
+Written 2026-11-19. Nothing here has been run yet; numbers are targets.
 
 ## The question
 
@@ -108,21 +107,7 @@ With 40 rollouts per arm, only a difference of about 30 points shows up reliably
   to phase 2: gaze, a second task with look-alike parts, the write-up, and the public post.
 - **NAR leads by 10-25 points:** inconclusive. Run about 95 rollouts per arm before deciding.
 - **No lead:** narration adds nothing over captions here. Write that up honestly. It is still a
-  result, and still worth sending.
-
-## Schedule (shared with PLAN-v2 and the Almond PRs)
-
-| When | You (arm) | Me (off arm) |
-|---|---|---|
-| Fri Nov 20 | Send the Almond email in the morning. Order the mount and mic. Evening pilot: 3 narrated demos with the laptop mic and the iPhone on a stand | narrated recorder (LeRobot dataset plus voice, head cam, contact mic, one clock); transcript-to-lesson and caption-to-lesson pipelines |
-| Sat-Sun Nov 21-22 | tape positions; v2 block A (25); 20 narrated demos and 5 held-out | check sync on the pilot; label held-out boundaries tool; build both lessons |
-| Mon-Tue Nov 23-24 | v2 block B (25); 5 dry-run rollouts per arm | executive (runs a lesson: checks, recoveries); rollout runner with randomized arm order |
-| Wed Nov 25 | (Almond PR 2 goes out) | fix whatever the dry runs broke |
-| Thu Nov 26 | Thanksgiving | |
-| Fri-Sun Nov 27-29 | v2 block C (50); NAR vs CAP (80); V (20) | analysis script, plots, Wilson intervals |
-| Mon Nov 30 | re-run anything broken | results page; Dec 1 RoboDock draft |
-| Dec 1-6 | phase 2 if NAR wins: gaze proxy, second task | write-up |
-| Dec 7-17 | | public post; sends to Shiraz, Dream Labs, Intelligence Factory |
+  result.
 
 ## Not claimed
 
