@@ -46,13 +46,15 @@ def wait_for_match(robot, leader, tolerance: float = 12.0, timeout: float = 120.
     while time.monotonic() - t_start < timeout:
         want = leader.get_action()
         have = robot.bus.sync_read("Present_Position")
-        gaps = {m: abs(want[f"{m}.pos"] - have[m]) for m in ARM if f"{m}.pos" in want}
+        signed = {m: have[m] - want[f"{m}.pos"] for m in ARM if f"{m}.pos" in want}
+        gaps = {m: abs(v) for m, v in signed.items()}
         worst = max(gaps, key=gaps.get)
         if gaps[worst] <= tolerance:
             print(" matched.")
             return True
         if time.monotonic() - shown > 1.0:
-            print(f"\n  {worst} is {gaps[worst]:.0f} off (scale -100..100: match the leader to the follower)", end="", flush=True)
+            print(f"\n  move the LEADER's {worst} {'+' if signed[worst] > 0 else '-'}{gaps[worst]:.0f} deg to match the follower"
+                  f" (leader {want[f'{worst}.pos']:.0f}, follower {have[worst]:.0f})", end="", flush=True)
             shown = time.monotonic()
         time.sleep(0.05)
     print(" timed out.")
