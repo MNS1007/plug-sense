@@ -55,7 +55,7 @@ The next step drops the replay. ACT does every move, and deterministic code only
   and measured at tape marks it is never trained on.
 
 The setup has since changed: the plug is no longer tied to the gripper, so the arm must pick it up
-first. The current plan adds a grip check before plugging in: [PLAN-v4.md](PLAN-v4.md). None of this
+first. The next version adds a grip check before plugging in. None of this
 has run on the arm yet, so there are no results for it here.
 
 ## Hardware

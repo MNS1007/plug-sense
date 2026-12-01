@@ -8,3 +8,8 @@ outputs/
 *.mp4
 *.rrd
 .env
+
+# planning notes stay local
+PLAN*.md
+RISKS*.md
+VISION*.md
