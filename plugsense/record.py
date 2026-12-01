@@ -24,6 +24,19 @@ Bad grips for the grip classifier are separate demos that do NOT go in:
 Their wrist pictures and signals are still saved. Aim for about 40 bad closes, including about 10 on nothing.
 Record only with the plug starting at P0, P1 and P3: P2 and P4 are kept for testing.
 
+Recovery demos (--from-here): teach ACT to pick again from wherever a drop left the arm.
+  python -m plugsense.record --name plug_pick --episodes 80 --from-here
+After an episode that did not light the display (a drop), the arm does NOT go back to the start
+pose: the jaws open where they are and the next episode starts there. After one that lit, it goes
+back to the start pose as usual. Alternate:
+  1. pick and carry, then let the plug fall (open the leader's gripper), press Enter, answer N
+     (the drop stays OUT of the dataset; its signals are still saved for the drop detector);
+  2. from right there, pick the plug up again and plug it in: kept when the display lights.
+About 20 of these next to about 50 normal demos.
+
+The first demo of a session also saves the front camera picture at the start pose
+(data/v4/front_ref.jpg); `loop run` compares against it and stops if the camera moved.
+
 KEEP A HAND NEAR THE POWER SWITCH.
 """
 from __future__ import annotations
@@ -47,14 +60,19 @@ def load_start() -> dict | None:
     return json.loads(START.read_text())["pose"] if START.exists() else None
 
 
-def release_and_return(robot, start: dict, seconds: float = 0.6) -> None:
-    """Open the gripper where the arm is, so the plug is let go before anything moves, then go to start."""
-    from plugsense.loop import to_pose
+def release_here(robot, start: dict, seconds: float = 0.6) -> None:
+    """Open the gripper where the arm is (to the start pose's opening), nothing else moves."""
     here = {k: v for k, v in robot.get_observation().items() if k.endswith(".pos")}
     here["gripper.pos"] = start["gripper.pos"]
     for _ in range(int(seconds * HZ)):
         robot.send_action(here)
         time.sleep(1 / HZ)
+
+
+def release_and_return(robot, start: dict, seconds: float = 0.6) -> None:
+    """Open the gripper where the arm is, so the plug is let go before anything moves, then go to start."""
+    from plugsense.loop import to_pose
+    release_here(robot, start, seconds)
     to_pose(robot, start)
 
 
@@ -75,6 +93,8 @@ def main():
     ap.add_argument("--new-box", action="store_true", help="drag the display box again (after moving the bank or camera)")
     ap.add_argument("--new-start", action="store_true", help="teach the start pose again")
     ap.add_argument("--no-display", action="store_true", help="the front camera cannot see the display: end each episode with Enter")
+    ap.add_argument("--from-here", action="store_true", help="recovery demos: start each episode where the last one left the arm")
+    ap.add_argument("--temp-limit", type=float, default=55.0, help="pause when a servo is hotter than this (C)")
     a = ap.parse_args()
 
     import cv2
@@ -85,7 +105,7 @@ def main():
     from lerobot.utils.constants import ACTION, OBS_STR
     from lerobot.utils.feature_utils import build_dataset_frame, hw_to_dataset_features
 
-    from plugsense import demo, locate
+    from plugsense import demo, locate, recover
     from plugsense.arm import Arm
     from plugsense.attempt_log import FOLLOWER_PORT, LEADER_PORT
     from plugsense.loop import to_pose
@@ -139,11 +159,23 @@ def main():
 
     log = folder / "episodes.jsonl"
     n = len(log.read_text().splitlines()) if log.exists() else 0     # side-data episode number, kept or not
+    stay = False   # recovery demos: the last episode was a drop, so start the next one where it left the arm
     try:
         while dataset.meta.total_episodes < a.episodes:
-            lines.ask(f"\nDemo {n} (dataset has {dataset.meta.total_episodes}/{a.episodes}): plug OUT, lying in the pickup area, "
-                      "display dark. The arm goes to the start pose. Press Enter.")
-            to_pose(robot, start)
+            here = stay
+            lines.ask(f"\nDemo {n} (dataset has {dataset.meta.total_episodes}/{a.episodes}): "
+                      + ("starting where the arm is now (recovery demo). " if here else
+                         "plug OUT, lying in the pickup area, display dark. The arm goes to the start pose. ")
+                      + "Press Enter.")
+            temps = robot.bus.sync_read("Present_Temperature")
+            while recover.hot_motors(temps, a.temp_limit):
+                lines.ask(f"  Servos hot: {recover.hot_motors(temps, a.temp_limit)} C. Let them cool a few minutes, then press Enter.")
+                temps = robot.bus.sync_read("Present_Temperature")
+            if not here:
+                to_pose(robot, start)
+                if not recover.FRONT_REF.exists():
+                    cv2.imwrite(str(recover.FRONT_REF), bgr(robot.get_observation()["front"]))
+                    print(f"  saved {recover.FRONT_REF} (the camera position ACT will be trained on)")
             if not demo.wait_for_match(robot, leader, tolerance=5.0):
                 continue
             dark = display.share(bgr(robot.get_observation()["front"]), box) if box else 0.0
@@ -177,7 +209,13 @@ def main():
                 dataset.add_frame({**build_dataset_frame(dataset.features, obs, prefix=OBS_STR),
                                    **build_dataset_frame(dataset.features, sent, prefix=ACTION), "task": TASK})
                 time.sleep(max(0.0, 1 / HZ - (time.monotonic() - t)))
-            release_and_return(robot, start)   # let go of the plug before moving, so the port is never pulled
+            stay = a.from_here and not lit
+            if stay:
+                release_here(robot, start)   # a drop: let go where it is; the next episode picks up from here
+            else:
+                release_and_return(robot, start)   # let go of the plug before moving, so the port is never pulled
+            if lit:
+                recover.count_insertion()
             seconds = round(time.monotonic() - t0, 1)
             if box and not lit:
                 keep = lines.ask("  The display did not light. Keep it in the dataset anyway? [y/N] ").strip().lower() == "y"
@@ -190,7 +228,8 @@ def main():
             else:
                 dataset.clear_episode_buffer()
             write_rows(side / "signals.csv", rows)
-            rec = {"episode": n, "dataset_index": index, "lit": lit if box else None, "seconds": seconds, "closes": len(closes)}
+            rec = {"episode": n, "dataset_index": index, "lit": lit if box else None, "seconds": seconds, "closes": len(closes),
+                   "from_here": here}
             (side / "meta.json").write_text(json.dumps(rec, indent=1))
             with open(log, "a") as f:
                 f.write(json.dumps(rec) + "\n")
