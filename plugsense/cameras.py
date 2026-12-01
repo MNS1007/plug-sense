@@ -1,4 +1,11 @@
-"""Background camera readers that always hold the newest frame."""
+"""Background camera readers that always hold the newest frame.
+
+  python -m plugsense.cameras              # live view of front (0) and wrist (1); q quits
+  python -m plugsense.cameras --front 0 --wrist 1
+
+The preview draws the saved display box (data/v4/display_box.json) on the front view if there is one.
+Close it before `record` or `loop run`: only one program can use a camera at a time.
+"""
 from __future__ import annotations
 
 import threading
@@ -65,3 +72,35 @@ class Camera:
         self.stop.set()
         time.sleep(0.05)
         self.cap.release()
+
+
+def main():
+    import argparse
+    import json
+    from pathlib import Path
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--front", type=int, default=0)
+    ap.add_argument("--wrist", type=int, default=1)
+    a = ap.parse_args()
+    box_file = Path(__file__).resolve().parent.parent / "data" / "v4" / "display_box.json"
+    box = json.loads(box_file.read_text())["box"] if box_file.exists() else None
+    cams = {"front": Camera(a.front, 1280, 720, name="front"), "wrist": Camera(a.wrist, 1280, 720, name="wrist")}
+    try:
+        while cv2.waitKey(30) & 0xFF != ord("q"):
+            for name, cam in cams.items():
+                frame = cam.fresh(timeout=0.5)
+                if frame is None:
+                    continue
+                if name == "front" and box:
+                    x0, y0, x1, y1 = map(int, box)
+                    cv2.rectangle(frame, (x0, y0), (x1, y1), (0, 200, 255), 2)
+                cv2.imshow(f"{name} (q quits)", cv2.resize(frame, (640, 360)))
+    finally:
+        for cam in cams.values():
+            cam.close()
+        cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()
