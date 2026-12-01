@@ -86,6 +86,7 @@ def main():
     box_file = Path(__file__).resolve().parent.parent / "data" / "v4" / "display_box.json"
     box = json.loads(box_file.read_text())["box"] if box_file.exists() else None
     cams = {"front": Camera(a.front, 1280, 720, name="front"), "wrist": Camera(a.wrist, 1280, 720, name="wrist")}
+    placed = set()
     try:
         while cv2.waitKey(30) & 0xFF != ord("q"):
             for name, cam in cams.items():
@@ -95,7 +96,11 @@ def main():
                 if name == "front" and box:
                     x0, y0, x1, y1 = map(int, box)
                     cv2.rectangle(frame, (x0, y0), (x1, y1), (0, 200, 255), 2)
-                cv2.imshow(f"{name} (q quits)", cv2.resize(frame, (640, 360)))
+                title = f"{name} (q quits)"
+                cv2.imshow(title, cv2.resize(frame, (640, 360)))
+                if title not in placed:                     # side by side, not stacked on each other
+                    cv2.moveWindow(title, 0 if name == "front" else 660, 40)
+                    placed.add(title)
     finally:
         for cam in cams.values():
             cam.close()
