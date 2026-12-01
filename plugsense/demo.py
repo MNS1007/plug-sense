@@ -52,7 +52,7 @@ def wait_for_match(robot, leader, tolerance: float = 12.0, timeout: float = 120.
             print(" matched.")
             return True
         if time.monotonic() - shown > 1.0:
-            print(f"\n  {worst} is {gaps[worst]:.0f} degrees off", end="", flush=True)
+            print(f"\n  {worst} is {gaps[worst]:.0f} off (scale -100..100: match the leader to the follower)", end="", flush=True)
             shown = time.monotonic()
         time.sleep(0.05)
     print(" timed out.")
