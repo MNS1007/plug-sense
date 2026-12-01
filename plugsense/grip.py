@@ -1,7 +1,7 @@
 """The grip check: before the plug goes near the port, is it held, and is it held straight?
 
   python -m plugsense.grip closure data/v4/record/<session> [...]   # thresholds from recorded gripper traces
-  python -m plugsense.grip label data/v4/record/<session> [...]     # label each close frame: g good, t tilted, m missed
+  python -m plugsense.grip label data/v4/record/<session> [...]     # label each close frame: g good, t tilted, c cable, m missed
   python -m plugsense.grip train data/v4/record/<session> [...]     # fine-tune the wrist classifier, split by episode
   python -m plugsense.grip eval data/v4/record/<session> [...]      # its accuracy on labelled frames it never saw
 
@@ -33,7 +33,7 @@ CLOSED_BELOW = 15.0   # gripper command (0 closed .. 100 open) below this counts
 SETTLE_S = 0.4        # the jaws have stopped moving this long after the command closed
 SIZE = 224
 MEAN, STD = np.array([0.485, 0.456, 0.406], np.float32), np.array([0.229, 0.224, 0.225], np.float32)
-LABELS = {"g": "good", "t": "tilted", "m": "missed"}
+LABELS = {"g": "good", "t": "tilted", "c": "cable", "m": "missed"}
 
 
 # ---------------------------------------------------------------- when did the gripper close (no hardware)
@@ -233,6 +233,15 @@ class GripClassifier:
             model = model.to(device)
         self.model = model.eval()
 
+    def embed(self, rgb: np.ndarray) -> np.ndarray:
+        """The backbone's 512 features before the last layer: what the in-hand check compares."""
+        import torch
+        if not hasattr(self, "_body"):
+            self._body = torch.nn.Sequential(*list(self.model.children())[:-1]).eval()
+        with torch.no_grad():
+            x = torch.tensor(prep(rgb, self.crop)[None], dtype=torch.float32, device=self.device)
+            return self._body(x).flatten().cpu().numpy()
+
     def p_good(self, rgb: np.ndarray) -> float:
         import torch
         with torch.no_grad():
@@ -260,7 +269,7 @@ def label(sessions: list[Path]) -> None:
         path = s / "labels.json"
         labels = json.loads(path.read_text()) if path.exists() else {}
         todo = [c for c in closes([s]) if c["image"] not in labels]
-        print(f"{s.name}: {len(todo)} to label. Keys: g good, t tilted, m missed, s skip, q quit.")
+        print(f"{s.name}: {len(todo)} to label. Keys: g good, t tilted, c on the cable, m missed, s skip, q quit.")
         for c in todo:
             img = cv2.imread(c["path"])
             cv2.putText(img, f"ep{c['episode']} close {c['k']} grip {c.get('grip_pos', '?')}", (20, 40),
@@ -297,6 +306,14 @@ def main():
         if closure:
             closure.save()
             print(f"saved {CONFIG}: {asdict(closure)}")
+        from plugsense.recover import CALIPER, calibrate_caliper   # the same closes, with the cable as its own group
+        cable = [c["grip_pos"] for c in items if c["label"] == "cable"]
+        body = [c["grip_pos"] for c in items if c["label"] in ("good", "tilted")]
+        caliper, why = calibrate_caliper(empty, cable, body)
+        print(f"caliper: {why}")
+        if caliper:
+            caliper.save()
+            print(f"saved {CALIPER}: {asdict(caliper)}")
     elif a.cmd == "train":
         crop = [int(v) for v in a.crop.split(",")] if a.crop else None
         print(json.dumps(train(closes(sessions), epochs=a.epochs, device=a.device, crop=crop), indent=1))

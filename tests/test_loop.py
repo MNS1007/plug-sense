@@ -152,3 +152,28 @@ def test_regrasp_attempts_are_not_trained_on_and_bad_grip_pushes_need_labels():
 def test_back_target_with_no_history():
     from plugsense.loop import back_target
     assert back_target([], 1.0, 0.8) is None
+
+
+def test_summary_counts_retries_and_failure_stage():
+    from plugsense.loop import summarize
+    base = {"part": "policy", "held_out": False, "stops": [], "peak_load_sum": 500, "position": "P0", "takeover": None}
+    eps = [{**base, "lit": True, "seconds": 20.0, "grip_mode": "on", "regrasps": 1, "end_stage": "insert",
+            "events": [{"kind": "dropped", "rung": "here", "stage": "carry", "t": 5.0}]},
+           {**base, "lit": False, "seconds": 60.0, "grip_mode": "on", "regrasps": 0, "end_stage": "carry", "events": []},
+           {**base, "lit": False, "seconds": 60.0, "grip_mode": "off", "regrasps": 0, "end_stage": "insert",
+            "events": [{"kind": "dropped", "rung": "shadow", "stage": "carry", "t": 9.0}]}]
+    s = summarize(eps)
+    on = s["by_grip_mode"]["on"]
+    assert on["retries_by_rung"]["here"] == 1 and on["lit_after_a_retry"] == 1 and on["seconds_to_lit_median"] == 20.0
+    assert s["by_grip_mode"]["off"]["retries_by_rung"]["shadow"] == 1
+    assert s["failed_at_stage"] == {"pick": 0, "carry": 1, "insert": 1}
+
+
+def test_grip_decision_uses_caliper_first():
+    from plugsense.loop import grip_decision
+    from plugsense.recover import Caliper
+    cal = Caliper(empty_below=4.0, body_above=9.0)
+    assert grip_decision(2.0, 0.9, None, caliper=cal) == "missed"
+    assert grip_decision(6.0, 0.9, None, caliper=cal) == "cable"
+    assert grip_decision(12.0, 0.2, None, caliper=cal) == "tilted"
+    assert grip_decision(12.0, 0.9, None, caliper=cal) == "ok"

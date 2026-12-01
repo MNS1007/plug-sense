@@ -21,6 +21,13 @@ One attempt, every control tick at 30 Hz:
   leader arm and seat it. That part is saved as its own episode: a correction that starts where ACT got stuck.
   With --guard shadow the guard only writes down where it would have stopped, and never acts.
 
+v4 (--box fixed, loose plug), with --grip on (plugsense.recover):
+  a bad grasp (missed, on the cable, tilted) or a drop while carrying -> retry from here (open the
+  jaws, a short move toward the start pose, ACT again), then from the start pose, then the person.
+  A drop right after pressing may leave the plug in the port: the jaws stay shut and the person takes over.
+  After a good grasp ACT looks again every --replan-near steps. In the other grip modes all of this
+  is only written down. Every attempt records its stage (pick / carry / insert) tick by tick.
+
 The front camera reads the display; the box follows the bank (plugsense.locate), so the bank
 can sit at any of the tape marks P0 to P4. Held-out positions are never trained on.
 
@@ -132,11 +139,16 @@ class Supervisor:
         return self.state
 
 
-def grip_decision(grip_pos: float, p_good: float | None, closure, threshold: float = 0.5) -> str:
-    """At a settled close: "missed" if the gripper closed as far as it does on nothing, "tilted" if the
-    wrist classifier does not think the plug is held straight, else "ok". A check that is not
-    calibrated or trained yet is skipped, never guessed."""
-    if closure is not None and not closure.holding(grip_pos):
+def grip_decision(grip_pos: float, p_good: float | None, closure, threshold: float = 0.5, caliper=None) -> str:
+    """At a settled close: "missed" if the gripper closed as far as it does on nothing, "cable" if it
+    closed as far as it does on the cable (the caliper, when calibrated), "tilted" if the wrist
+    classifier does not think the plug is held straight, else "ok". A check that is not calibrated or
+    trained yet is skipped, never guessed."""
+    if caliper is not None:
+        read = caliper.read(grip_pos)
+        if read != "body":
+            return read
+    elif closure is not None and not closure.holding(grip_pos):
         return "missed"
     if p_good is not None and p_good < threshold:
         return "tilted"
@@ -243,9 +255,18 @@ def summarize(episodes: list[dict]) -> dict:
         for m in modes:
             g = [e for e in attempts if e.get("grip_mode", "off") == m]
             k = sum(e["lit"] for e in g)
+            times = [e["seconds"] for e in g if e["lit"]]
+            ev = [x for e in g for x in e.get("events", [])]
             out["by_grip_mode"][m] = {"attempts": len(g), "lit": k, "lit_wilson95": wilson(k, len(g)),
+                                      "seconds_to_lit_median": round(float(np.median(times)), 1) if times else None,
                                       "regrasps": sum(e.get("regrasps", 0) for e in g),
+                                      "retries_by_rung": {r: sum(x["rung"] == r for x in ev) for r in ("here", "home", "person", "shadow")},
+                                      "events_by_kind": {kd: sum(x["kind"] == kd for x in ev) for kd in sorted({x["kind"] for x in ev})},
+                                      "lit_after_a_retry": sum(e["lit"] for e in g if e.get("regrasps")),
                                       "pushes_with_bad_grip": bad_grip_pushes(g)}
+    failed = [e for e in attempts if not e["lit"] and e.get("end_stage")]
+    if failed:
+        out["failed_at_stage"] = {st: sum(e["end_stage"] == st for e in failed) for st in ("pick", "carry", "insert")}
     corr = [e for e in episodes if e["part"] == "correction"]
     out["corrections"] = {"episodes": len(corr), "lit": sum(e["lit"] for e in corr)}
     out["kept_for_training"] = len(keep_for_training(episodes))
@@ -413,11 +434,15 @@ def cmd_run(a):
         unpack = lambda rows: [(t, np.array(c, float), np.array(p, float)) for t, c, p in rows]
         pull_skill = demo.build_skill(unpack(raw["down"]), unpack(raw["up"]))
 
+    from plugsense import recover
     closure = gripcheck.Closure.load()
+    caliper = recover.Caliper.load()
     classifier = gripcheck.GripClassifier(gripcheck.MODEL, a.device) if (gripcheck.MODEL / "model.pt").exists() else None
-    if a.grip in ("on", "compare", "shadow") and closure is None and classifier is None:
+    embed = classifier.embed if classifier else recover.tiny    # for the in-hand check (shadow only)
+    if a.grip in ("on", "compare", "shadow") and closure is None and caliper is None and classifier is None:
         raise SystemExit("--grip needs a check: `python -m plugsense.grip closure ...` or `python -m plugsense.grip train ...` first")
-    print(f"grip check: closure {'on' if closure else 'not calibrated'}, classifier {'loaded' if classifier else 'not trained'}")
+    print(f"grip check: closure {'on' if closure else 'not calibrated'}, caliper {'on' if caliper else 'not calibrated'}, "
+          f"classifier {'loaded' if classifier else 'not trained'}")
 
     cams = {"front": OpenCVCameraConfig(index_or_path=a.front, width=1280, height=720, fps=30),
             "wrist": OpenCVCameraConfig(index_or_path=a.wrist, width=1280, height=720, fps=60)}
@@ -535,12 +560,39 @@ def cmd_run(a):
               + ("" if c["went_on"] else " -> re-grasp"))
         return c
 
-    gripcheck_decision = lambda g_pos, p_good: grip_decision(g_pos, p_good, closure, a.grip_threshold)
+    gripcheck_decision = lambda g_pos, p_good: grip_decision(g_pos, p_good, closure, a.grip_threshold, caliper)
 
-    def regrasp() -> None:
-        """Bad grip: open where it is, so the plug drops back to the table, then back to the start pose,
-        and ACT picks again from a fresh look. Not recorded as something for ACT to copy."""
-        release_and_return(robot, start)
+    def clear(rung: str) -> None:
+        """Before ACT picks again. Not recorded as something for ACT to copy.
+        here: open the jaws where the arm is (the plug drops a few mm), then a short move part of the way
+              toward the start pose, and ACT continues from there (it has no memory, so it does not know
+              it is a retry; works only if the demos include picks that start mid-air).
+        home: open the jaws where the arm is, then all the way to the start pose."""
+        if rung == "home" or not fixed_box:
+            release_and_return(robot, start)
+            return
+        here = still_here(obs_now())
+        here["gripper.pos"] = start["gripper.pos"]
+        for _ in range(int(0.6 * HZ)):
+            robot.send_action(here)
+            time.sleep(1 / HZ)
+        to_pose(robot, recover.clear_pose(here, start, a.clear_frac), seconds=1.0)
+
+    def setup_checks(i: int, frame) -> None:
+        """At the start pose, before each attempt: has the front camera moved, are the servos hot."""
+        if recover.FRONT_REF.exists():
+            shift = recover.camera_shift(cv2.imread(str(recover.FRONT_REF)), frame)
+            if shift > a.max_shift_px:
+                lines.ask(f"  The front camera moved about {shift:.0f} px since the demos. ACT will see a different picture. "
+                          "Put it back (compare with data/v4/front_ref.jpg), then press Enter.")
+        try:
+            temps = robot.bus.sync_read("Present_Temperature")
+        except Exception:  # noqa: BLE001
+            temps = {}
+        hot = recover.hot_motors(temps, a.temp_limit)
+        while hot:
+            lines.ask(f"  Servos hot: {hot} C (limit {a.temp_limit}). Let them cool a few minutes, then press Enter.")
+            hot = recover.hot_motors(robot.bus.sync_read("Present_Temperature"), a.temp_limit)
 
     try:
         for i in range(done, len(order)):
@@ -559,6 +611,8 @@ def cmd_run(a):
                 box, pose, frame = find_box()
             cv2.imwrite(str(folder / f"a{i:03d}-before.jpg"), frame)
             dark = display.share(frame, box)
+            if fixed_box:
+                setup_checks(i, frame)
 
             policy.reset()
             last_sent.clear()
@@ -567,6 +621,42 @@ def cmd_run(a):
             history, rows, held, back = [], [], None, None
             peak, outcome = 0.0, None
             watcher, grip_log, regrasps = gripcheck.CloseWatcher(), [], 0
+            act = mode == "on"          # checks decide only in "on"; otherwise they write down what they would do
+            ladder, stage, events = recover.Ladder(a.retry_here, a.retry_home), recover.Stage(), []
+            slip, inhand, last_press = None, None, None
+            policy.config.n_action_steps = a.replan_steps
+
+            def go_on_from_grasp(obs):
+                nonlocal slip, inhand
+                sup.guard.armed = True
+                stage.grasped()
+                slip = recover.SlipWatch(float(obs["gripper.pos"]), caliper)
+                inhand = recover.InHand(embed, obs["wrist"])
+                if a.replan_near and a.replan_near != a.replan_steps:
+                    policy.config.n_action_steps = a.replan_near   # look more often near the port
+                    policy.reset()
+
+            def retry(kind: str, t: float) -> bool:
+                """A bad grasp or a drop. Returns False when it is the person's turn."""
+                nonlocal watcher, history, held, back, slip, inhand, regrasps
+                rung = ladder.next()
+                events.append({"t": round(t - sup.t0, 2), "kind": kind, "stage": stage.now, "rung": rung})
+                print(f"  {kind} -> {'person' if rung == 'person' else 'retry from ' + rung}")
+                if rung == "person":
+                    sup.state, sup.takeover_reason = "takeover", kind
+                    return False
+                regrasps += 1
+                clear(rung)
+                policy.config.n_action_steps = a.replan_steps
+                policy.reset()
+                last_sent.clear()
+                watcher = gripcheck.CloseWatcher()
+                sup.guard.reset()
+                sup.guard.armed = not fixed_box
+                stage.retry()
+                slip = inhand = None
+                history, held, back = [], None, None
+                return True
             lines.drain()
             print("  ACT has the arm. Press Enter to take over at any time.")
             while True:
@@ -579,6 +669,32 @@ def cmd_run(a):
                     sup.state, sup.takeover_reason = "takeover", "person"
                 cmd = sup.update(t, pos, load, lit)
                 row["cmd"] = cmd
+                g_pos = float(obs["gripper.pos"])
+                pressing = float(np.abs(load[:4]).sum()) > limits.press
+                if pressing:
+                    stage.pressed()
+                    if stage.now == "insert":
+                        last_press = t
+                row.update({"stage": stage.now, "grip_pos": round(g_pos, 1)})
+                if inhand is not None and len(rows) % 10 == 0:
+                    row["inhand"] = round(inhand.distance(obs["wrist"]), 4)
+                if cmd == "policy" and slip is not None and slip.update(t, g_pos):
+                    stuck = recover.in_port(last_press, t)
+                    kind = "slip_in_port" if stuck else "dropped"
+                    if not act:
+                        events.append({"t": round(t - sup.t0, 2), "kind": kind, "stage": stage.now, "rung": "shadow"})
+                        print(f"  would act: {kind}")
+                    elif stuck:
+                        # opening would leave the plug stuck at an angle in the port
+                        events.append({"t": round(t - sup.t0, 2), "kind": kind, "stage": stage.now, "rung": "person"})
+                        sup.state, sup.takeover_reason = "takeover", kind
+                        cmd = row["cmd"] = "takeover"
+                    else:
+                        row["cmd"] = "retry"
+                        rows.append(row)
+                        if retry(kind, t):
+                            continue
+                        cmd = "takeover"
                 frame_obs = build_dataset_frame(dataset.features, obs, prefix=OBS_STR)
                 current = still_here(obs)
                 if cmd == "policy":
@@ -589,21 +705,11 @@ def cmd_run(a):
                         c = check_grip(i, len(grip_log), mode)
                         grip_log.append(c)
                         if c["went_on"]:
-                            sup.guard.armed = True
+                            go_on_from_grasp(obs)
                         else:
                             row["cmd"] = "regrasp"
                             rows.append(row)
-                            if regrasps >= a.max_regrasps:
-                                sup.state, sup.takeover_reason = "takeover", "grip"
-                                continue
-                            regrasps += 1
-                            regrasp()
-                            policy.reset()
-                            last_sent.clear()
-                            watcher = gripcheck.CloseWatcher()
-                            sup.guard.reset()
-                            sup.guard.armed = not fixed_box
-                            history, held, back = [], None, None
+                            retry(c["decision"], t)
                             continue
                 elif cmd == "hold":
                     held = held or current
@@ -632,12 +738,15 @@ def cmd_run(a):
                 "lit": outcome == "success", "seconds": seconds, "stops": sup.stops, "peak_load_sum": round(peak),
                 "takeover": sup.takeover_reason if outcome == "takeover" else None, "bank_pose": pose.as_dict() if pose else None,
                 "grip_mode": mode, "grip_run": a.grip, "regrasps": regrasps, "grip": grip_log,
+                "events": events, "ladder": ladder.used, "end_stage": stage.now,
                 "loop_hz": round(len(rows) / max(seconds, 1e-6), 1)})
             print(f"  ACT: {'LIT' if rec['lit'] else 'dark'} after {seconds} s at {rec['loop_hz']} Hz, "
                   f"guard {'would stop' if a.guard == 'shadow' else 'stops'}: {[s['reason'] for s in sup.stops]}"
                   + (f", takeover ({sup.takeover_reason})" if rec["takeover"] else ""))
 
             lit_now = rec["lit"]
+            if lit_now:
+                recover.count_insertion()
             if outcome == "takeover":
                 arm.sync_goal()
                 print("  Your turn. Bring the leader arm to the follower's pose (within 5 degrees), then seat the plug.")
@@ -804,7 +913,12 @@ def main():
                    help="check the grip at each close: off (plain ACT; close pictures still saved), shadow (check, never act), "
                         "on (re-grasp on a bad grip), compare (each position once off and once on, interleaved)")
     s.add_argument("--grip-threshold", type=float, default=0.5, help="classifier p(good) below this is a bad grip")
-    s.add_argument("--max-regrasps", type=int, default=2, help="after this many re-grasps, hand over to the person")
+    s.add_argument("--retry-here", type=int, default=2, help="bad grasp or drop: retries from where the arm is (short clear move)")
+    s.add_argument("--retry-home", type=int, default=2, help="then retries from the start pose, then the person")
+    s.add_argument("--clear-frac", type=float, default=0.3, help="the clear move goes this share of the way to the start pose")
+    s.add_argument("--replan-near", type=int, default=10, help="after a grasp ACT goes on from, look again every this many steps")
+    s.add_argument("--max-shift-px", type=float, default=8.0, help="front camera moved more than this since the demos: stop and ask")
+    s.add_argument("--temp-limit", type=float, default=55.0, help="pause when a servo is hotter than this (C)")
     s.add_argument("--box", choices=["locate", "fixed"], default="locate",
                    help="fixed: the bank stays put and the display box saved by plugsense.record is used (v4)")
     s.add_argument("--tag", default="", help="prefix for the round folder and rollout dataset, e.g. v4 -> data/loop/v4round0, plug_v4rollout0")
